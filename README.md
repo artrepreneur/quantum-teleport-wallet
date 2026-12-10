@@ -2,7 +2,9 @@
 
 **Website:** [https://teleporter.finance/](https://teleporter.finance/)  
 **Documentation:** [https://teleporter.finance/docs/](https://teleporter.finance/docs/)  
-**Privacy Policy:** [https://teleporter.finance/site/privacy.html](https://teleporter.finance/site/privacy.html)
+**Privacy Policy:** [https://teleporter.finance/site/privacy.html](https://teleporter.finance/site/privacy.html)  
+**Support:** [support@teleporter.finance](mailto:support@teleporter.finance)  
+**Security Disclosure:** [security@teleporter.finance](mailto:security@teleporter.finance)
 
 Self-custodial, 100% client-side Chrome MV3 Bitcoin wallet supporting **BIP-84 Native SegWit (`bc1q` / `tb1q`)**, live on-chain **Quantum UTXO Exposure Audits**, non-custodial **Bitcoin L1 swaps (THORChain)**, and deterministic **NIST FIPS 205 (`SLH-DSA-SHA2-128s`)** post-quantum identities (`pq1...`).
 
