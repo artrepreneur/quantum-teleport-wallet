@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quantum Teleport Wallet</title>
+  <link rel="stylesheet" href="./popup.css" />
+</head>
+<body>
+  <div class="wallet-shell">
+    <header class="w-header">
+      <div class="w-brand">
+        <div class="w-logo" aria-hidden="true">QT</div>
+        <div class="w-brand-text">
+          <div class="w-title">Quantum Teleport<span class="q-accent-dot">.</span></div>
+          <div class="w-net-row">
+            <span class="w-net-dot" aria-hidden="true"></span>
+            <span class="w-net-label" id="hdr-net-pill">bip360-simnet</span>
+          </div>
+        </div>
+      </div>
+      <div class="w-header-right">
+        <button class="btn-icon dev-toggle-btn" id="hdr-dev-toggle" type="button" title="Toggle Developer &amp; Signing Details" aria-pressed="false">
+          <span class="dev-dot" aria-hidden="true"></span><span>Dev</span>
+        </button>
+        <button class="btn-icon btn-icon-sq" id="hdr-expand-btn" type="button" title="Open Full Screen" aria-label="Open Full Screen">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4v4M6 14H2v-4M14 2l-4.5 4.5M2 14l4.5-4.5"/></svg>
+          <span class="hdr-btn-label">Full</span>
+        </button>
+        <button class="btn-icon btn-icon-sq hidden" id="hdr-settings-btn" type="button" title="Settings &amp; Recovery Phrase" aria-label="Settings &amp; Recovery Phrase">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.3"/><path d="M13.2 8a5.2 5.2 0 0 0-.08-.9l1.46-1.14-1.35-2.34-1.74.7a5.3 5.3 0 0 0-1.56-.9L9.66 1.6h-2.7l-.27 1.82a5.3 5.3 0 0 0-1.56.9l-1.74-.7-1.35 2.34 1.46 1.14a5.2 5.2 0 0 0 0 1.8l-1.46 1.14 1.35 2.34 1.74-.7c.47.38 1 .68 1.56.9l.27 1.82h2.7l.27-1.82c.56-.22 1.09-.52 1.56-.9l1.74.7 1.35-2.34-1.46-1.14c.05-.3.08-.6.08-.9Z"/></svg>
+          <span class="hdr-btn-label">Settings</span>
+        </button>
+        <button class="btn-icon btn-icon-sq hidden" id="hdr-lock-btn" type="button" title="Lock Wallet" aria-label="Lock Wallet">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.8"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
+          <span class="hdr-btn-label">Lock</span>
+        </button>
+      </div>
+    </header>
+
+    <div id="banner-msg" class="banner hidden" role="status"></div>
+
+    <!-- SETUP VIEW (12-WORD SEED BACKUP + IMPORT) -->
+    <section id="view-setup" class="view auth-view hidden">
+      <div class="auth-container">
+        <div class="card hero-setup">
+          <div class="w-logo big" aria-hidden="true">QT</div>
+          <h2>Self-Custodial Bitcoin &amp; Quantum Vault</h2>
+          <p class="muted">
+            Keys are generated locally in your browser from one standard 12-word recovery phrase and encrypted with AES-256-GCM.
+          </p>
+        </div>
+
+        <div class="card">
+          <div class="tab-mini">
+            <button type="button" class="tab-mini-btn active" id="setup-mode-create">Create New Wallet</button>
+            <button type="button" class="tab-mini-btn" id="setup-mode-import">Import 12 Words</button>
+          </div>
+
+          <div id="setup-create-box">
+            <div class="card-title-row" style="margin-bottom:6px;">
+              <span class="field-label-inline">Secret Recovery Phrase</span>
+              <div class="inline-actions">
+                <button type="button" class="btn-copy" id="setup-copy-btn">Copy Words</button>
+                <button type="button" class="btn-copy" id="setup-regen-btn">New Phrase</button>
+              </div>
+            </div>
+            <div id="setup-word-grid" class="seed-grid" aria-label="12-word recovery phrase"></div>
+            <label class="check-row" style="margin-top:10px;">
+              <input type="checkbox" id="setup-seed-confirm" />
+              <span>I have written down my 12-word recovery phrase offline. Anyone with these words controls my funds.</span>
+            </label>
+          </div>
+
+          <div id="setup-import-box" class="hidden">
+            <label class="field-label">Enter 12-Word BIP-39 Recovery Phrase
+              <textarea id="setup-import-mnemonic" rows="3" placeholder="word1 word2 word3 ... (12 standard BIP-39 words)"></textarea>
+            </label>
+          </div>
+
+          <form id="setup-form" class="stack-form" style="margin-top:10px;">
+            <label class="field-label">
+              Create Vault Password (min 10 characters)
+              <input type="password" id="setup-password" minlength="10" placeholder="Create password" required />
+            </label>
+            <label class="field-label">
+              Confirm Password
+              <input type="password" id="setup-password-confirm" minlength="10" placeholder="Repeat password" required />
+            </label>
+            <button type="submit" class="btn btn-primary">Create &amp; Encrypt Wallet</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- UNLOCK VIEW -->
+    <section id="view-unlock" class="view auth-view hidden">
+      <div class="auth-container">
+        <div class="card center-card">
+          <div class="w-logo big" aria-hidden="true">QT</div>
+          <h2>Welcome Back</h2>
+          <p class="muted" style="margin-bottom:14px;">Enter your password to unlock your self-custodial Bitcoin &amp; Quantum Chain wallet.</p>
+          <form id="unlock-form" class="stack-form">
+            <input type="password" id="unlock-password" placeholder="Enter Vault Password" required />
+            <button type="submit" class="btn btn-primary">Unlock Wallet</button>
+          </form>
+          <button type="button" class="btn btn-ghost btn-sm" id="unlock-reset-btn" style="margin-top:10px;">Reset / Import Different 12-Word Phrase</button>
+          <div id="unlock-reset-confirm" class="callout-warn hidden" style="margin-top:8px; text-align:left;">
+            <div>Resetting deletes the encrypted local vault from this browser. Make sure you have your 12-word recovery phrase saved.</div>
+            <div class="btn-pair" style="margin-top:8px;">
+              <button type="button" class="btn btn-secondary btn-sm" id="unlock-reset-cancel">Cancel</button>
+              <button type="button" class="btn btn-danger btn-sm" id="unlock-reset-do">Wipe &amp; Start Fresh</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DAPP APPROVAL VIEW -->
+    <section id="view-approval" class="view auth-view hidden">
+      <div class="auth-container">
+        <div class="card approval-card">
+          <span class="pill pill-accent" id="app-action-badge">DAPP REQUEST</span>
+          <h2 id="app-title">Approve Request</h2>
+          <div class="origin-box" id="app-origin">http://127.0.0.1:3848</div>
+          <p class="app-summary" id="app-summary"></p>
+          <pre class="details-pre" id="app-details"></pre>
+          <div class="callout-mini">
+            Non-custodial local signature (Bitcoin L1 SegWit / NIST FIPS 205 SLH-DSA-SHA2-128s).
+          </div>
+          <div id="app-locked-box" class="hidden">
+            <label class="field-label">Unlock Wallet to Approve
+              <input type="password" id="app-unlock-pw" placeholder="Vault Password" />
+            </label>
+            <button type="button" class="btn btn-secondary btn-sm" id="app-unlock-btn">Unlock Now</button>
+          </div>
+          <div class="btn-pair">
+            <button type="button" class="btn btn-secondary" id="app-reject-btn">Reject</button>
+            <button type="button" class="btn btn-primary" id="app-approve-btn">Approve</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MAIN WALLET VIEW -->
+    <section id="view-main" class="view hidden">
+      <div class="tab-pages">
+        <!-- TAB 1: ASSETS (CONSUMER PORTFOLIO HOME) -->
+        <div class="tab-page active" id="page-assets">
+          <div class="overview-grid">
+            <div class="card balance-hero">
+              <div class="hero-top">
+                <span class="eyebrow" id="hero-backend-label">Total portfolio value</span>
+                <span class="pill" id="chain-sync-pill">Connecting...</span>
+              </div>
+              <div class="hero-amt" id="hero-total-usd">$0.00</div>
+              <div class="hero-sub" id="hero-total-sub">0.00000000 BTC &bull; 0.00000000 pqBTC</div>
+
+              <div class="action-dock">
+                <button type="button" class="dock-btn" id="home-receive-btn">
+                  <span class="dock-ico" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5 5 19M18 19H5V6"/></svg>
+                  </span>
+                  <span>Receive</span>
+                </button>
+                <button type="button" class="dock-btn" id="home-send-btn">
+                  <span class="dock-ico" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M6 5h13v13"/></svg>
+                  </span>
+                  <span>Send</span>
+                </button>
+                <button type="button" class="dock-btn" id="home-bridge-btn">
+                  <span class="dock-ico" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>
+                  </span>
+                  <span>Bridge</span>
+                </button>
+                <button type="button" class="dock-btn" id="home-shield-btn">
+                  <span class="dock-ico" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" transform="rotate(45 12 12)"/></svg>
+                  </span>
+                  <span>Shield</span>
+                </button>
+              </div>
+            </div>
+
+            <section class="card security-rail" aria-label="Security status summary">
+              <div class="row-between">
+                <span class="eyebrow">Security / 01</span>
+                <span class="pill" id="ov-sec-status-pill">Status</span>
+              </div>
+              <h3>Know your exposure.</h3>
+              <div class="security-graphic" aria-hidden="true">
+                <svg viewBox="0 0 240 80" fill="none" stroke="#777D85" stroke-width="1">
+                  <path d="M120 8v16M50 24h140M50 24v24M190 24v24M18 48h64M158 48h64M18 48v20M82 48v20M158 48v20M222 48v20"/>
+                  <rect x="113" y="2" width="14" height="12" stroke="#D4FF40"/>
+                  <g fill="#17191B"><rect x="11" y="62" width="14" height="12"/><rect x="75" y="62" width="14" height="12"/><rect x="151" y="62" width="14" height="12"/><rect x="215" y="62" width="14" height="12"/></g>
+                </svg>
+              </div>
+              <div class="sec-readout">
+                <span class="eyebrow">Bitcoin signing</span>
+                <span class="sec-val" id="ov-sec-signing">Standard Bitcoin signatures</span>
+              </div>
+              <div class="sec-line"></div>
+              <div class="sec-readout">
+                <span class="eyebrow">Public-key exposure</span>
+                <span class="sec-val warning-text" id="ov-sec-exposure">Public-key exposure not assessed</span>
+              </div>
+              <div class="sec-line"></div>
+              <div class="sec-readout">
+                <span class="eyebrow">Post-quantum status</span>
+                <span class="sec-val muted" id="ov-sec-p2mr">Experimental P2MR — test environment only</span>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="ov-open-shield-btn">Open Security Center &rarr;</button>
+            </section>
+          </div>
+
+          <button type="button" class="backup-banner hidden" id="backup-reminder-btn">
+            <span><strong>Back up recovery phrase:</strong> Save your 12 secret words so you never lose access to this wallet.</span>
+            <span class="pill pill-warn">Back up &rarr;</span>
+          </button>
+
+          <div class="card">
+            <div class="card-title-row">
+              <div>
+                <span>Your Assets</span>
+                <span class="eyebrow" style="margin-left:8px;">04 / holdings</span>
+              </div>
+              <button type="button" class="btn-copy" id="sync-now-btn">Refresh</button>
+            </div>
+            <div class="token-list">
+              <button type="button" class="token-row" id="asset-row-btc">
+                <div class="token-left">
+                  <span class="token-icon token-btc">&#8383;</span>
+                  <div class="token-meta">
+                    <div class="token-name">Bitcoin <span class="token-tag">Hot Wallet</span></div>
+                    <div class="token-sub" id="asset-btc-addr-short">SegWit L1 &bull; --</div>
+                  </div>
+                </div>
+                <div class="token-right">
+                  <div class="token-amt mono" id="hero-btcl1">0.00000000 BTC</div>
+                  <div class="token-usd" id="hero-btcl1-usd">$0.00</div>
+                </div>
+              </button>
+
+              <button type="button" class="token-row" id="asset-row-pqbtc">
+                <div class="token-left">
+                  <span class="token-icon token-pq">Q</span>
+                  <div class="token-meta">
+                    <div class="token-name">Quantum BTC <span class="token-tag tag-pq">PQ Chain</span></div>
+                    <div class="token-sub" id="asset-pq-addr-short">SLH-DSA Protected &bull; --</div>
+                  </div>
+                </div>
+                <div class="token-right">
+                  <div class="token-amt mono" id="hero-pqbtc">0.00000000 pqBTC</div>
+                  <div class="token-usd" id="hero-pqbtc-usd">$0.00</div>
+                </div>
+              </button>
+
+              <div class="token-row static-row">
+                <div class="token-left">
+                  <span class="token-icon token-eq">A</span>
+                  <div class="token-meta">
+                    <div class="token-name">Tokenized Apple</div>
+                    <div class="token-sub">tAAPL &bull; Quantum Chain Swap Asset</div>
+                  </div>
+                </div>
+                <div class="token-right">
+                  <div class="token-amt mono" id="hero-taapl">0</div>
+                  <div class="token-usd muted">tAAPL</div>
+                </div>
+              </div>
+
+              <div class="token-row static-row">
+                <div class="token-left">
+                  <span class="token-icon token-nv">N</span>
+                  <div class="token-meta">
+                    <div class="token-name">Tokenized NVIDIA</div>
+                    <div class="token-sub">tNVDA &bull; Quantum Chain Swap Asset</div>
+                  </div>
+                </div>
+                <div class="token-right">
+                  <div class="token-amt mono" id="hero-tnvda">0</div>
+                  <div class="token-usd muted">tNVDA</div>
+                </div>
+              </div>
+            </div>
+            <div class="muted hidden" id="hero-sub-tokens"></div>
+          </div>
+
+          <!-- DEVELOPER ONLY: RAW ADDRESSES, PATHS & TEST FAUCET -->
+          <div class="card dev-only" id="dev-assets-card">
+            <div class="card-title-row">
+              <span>Developer: HD Addresses &amp; Keys</span>
+              <div class="inline-actions">
+                <button type="button" class="btn-copy" id="seed-btc-btn">Seed Simnet BTC L1 + PQ</button>
+                <button type="button" class="btn-copy" id="next-btc-addr-btn">+ Fresh Addr</button>
+              </div>
+            </div>
+            <div class="addr-row">
+              <div>
+                <div class="addr-label" id="btc-hd-path-label">BTC SegWit v0 (m/84'/1'/0'/0/0)</div>
+                <div class="addr-val mono" id="addr-p2wpkh">--</div>
+              </div>
+              <button type="button" class="btn-copy" data-copy="p2wpkh">Copy</button>
+            </div>
+            <div class="addr-row">
+              <div>
+                <div class="addr-label">BIP 360 P2MR (witness v2)</div>
+                <div class="addr-val mono" id="addr-p2mr">--</div>
+              </div>
+              <button type="button" class="btn-copy" data-copy="p2mr">Copy</button>
+            </div>
+            <div class="addr-row">
+              <div>
+                <div class="addr-label">PQ Account (FIPS 205 Bech32m)</div>
+                <div class="addr-val mono" id="addr-pq">--</div>
+              </div>
+              <button type="button" class="btn-copy" data-copy="pq">Copy</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: RECEIVE BTC / QUANTUM ASSETS -->
+        <div class="tab-page" id="page-receive">
+          <div class="card receive-card">
+            <div class="card-title-row">
+              <button type="button" class="btn-copy" id="receive-back-btn">&larr; Assets</button>
+              <span class="card-title-center">Receive to Hot Wallet</span>
+              <span class="pill pill-net" id="receive-net-pill">SegWit L1</span>
+            </div>
+
+            <div class="tab-mini seg-3" id="receive-mode-tabs">
+              <button type="button" class="tab-mini-btn active" data-recv-type="btc">Bitcoin (BTC)</button>
+              <button type="button" class="tab-mini-btn" data-recv-type="pq">Quantum (pqBTC)</button>
+              <button type="button" class="tab-mini-btn" data-recv-type="p2mr">BIP-360 (P2MR)</button>
+            </div>
+
+            <p class="muted" id="receive-subtitle" style="text-align:center; margin:4px 0 10px;">
+              Send BTC from any exchange or external wallet to your hot wallet address below.
+            </p>
+
+            <div class="callout-warn hidden" id="receive-p2mr-warn" style="margin-bottom:10px;">
+              Mainnet <code>bc1z</code> outputs are locked until BIP-360 activates on Bitcoin. Use Bitcoin (BTC) SegWit on mainnet.
+            </div>
+            <div class="callout-mini hidden" id="receive-testnet4-note" style="margin-bottom:10px;">
+              Testnet4 live address — fund from any public Bitcoin Testnet4 faucet; syncs directly via Esplora.
+            </div>
+
+            <div class="qr-frame">
+              <div id="receive-qr-box" class="qr-box" aria-label="Deposit address QR code"></div>
+            </div>
+
+            <div class="receive-addr-box">
+              <div class="addr-val mono" id="receive-addr-val">--</div>
+              <div class="muted mono dev-only" id="receive-path-note" style="margin-top:4px;">m/84'/1'/0'/0/0</div>
+            </div>
+
+            <div class="btn-pair" style="margin-top:10px;">
+              <button type="button" class="btn btn-primary btn-sm" id="receive-copy-btn">Copy Address</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="receive-fresh-btn">New Fresh Address</button>
+            </div>
+
+            <button type="button" class="btn btn-secondary btn-sm" id="receive-faucet-btn" style="width:100%; margin-top:8px;">
+              Fund Test Hot Wallet (Simnet Faucet)
+            </button>
+          </div>
+        </div>
+
+        <!-- TAB 3: CONSUMER SEND (BITCOIN L1 + QUANTUM CHAIN) -->
+        <div class="tab-page" id="page-btc-send">
+          <div class="card">
+            <div class="card-title-row">
+              <span>Send Assets</span>
+              <span class="pill pill-net" id="btc-send-cls-pill">Bitcoin Ready</span>
+            </div>
+
+            <div class="tab-mini" id="send-rail-tabs">
+              <button type="button" class="tab-mini-btn active" data-send-rail="btc">Bitcoin (BTC)</button>
+              <button type="button" class="tab-mini-btn" data-send-rail="pq">Quantum Chain</button>
+            </div>
+
+            <!-- CONSUMER BITCOIN L1 SEND -->
+            <div id="send-panel-btc">
+              <form id="btc-l1-send-form" class="stack-form">
+                <label class="field-label">Recipient Bitcoin Address
+                  <input type="text" id="btc-send-to" placeholder="Paste Bitcoin address (bcrt1q... / bc1q...)" required />
+                </label>
+
+                <div class="field-label">
+                  <div class="card-title-row" style="margin-bottom:2px;">
+                    <span>Amount</span>
+                    <div class="unit-switch" role="group" aria-label="Amount unit">
+                      <button type="button" class="unit-btn active" id="btc-unit-btc" data-unit="btc">BTC</button>
+                      <button type="button" class="unit-btn" id="btc-unit-sats" data-unit="sats">sats</button>
+                    </div>
+                  </div>
+                  <div class="inline-input-btn">
+                    <input type="number" id="btc-send-amt" step="any" min="0" value="0.005" required />
+                    <button type="button" class="btn-copy" id="btc-send-max-btn">Max</button>
+                  </div>
+                  <div class="row-between muted" style="margin-top:2px;">
+                    <span id="btc-send-usd-preview">&approx; $475.00 USD</span>
+                    <span id="btc-fee-est-note">Available: 0.00000000 BTC</span>
+                  </div>
+                </div>
+
+                <div class="field-label">
+                  <span>Network Fee Speed</span>
+                  <div class="fee-presets">
+                    <button type="button" class="fee-preset-btn" data-fee-tier="slow">
+                      <span class="fee-name">Economy</span>
+                      <span class="fee-val"><span id="fee-slow-v">2</span> sat/vB</span>
+                    </button>
+                    <button type="button" class="fee-preset-btn active" data-fee-tier="normal">
+                      <span class="fee-name">Standard</span>
+                      <span class="fee-val"><span id="fee-norm-v">5</span> sat/vB</span>
+                    </button>
+                    <button type="button" class="fee-preset-btn" data-fee-tier="fast">
+                      <span class="fee-name">Priority</span>
+                      <span class="fee-val"><span id="fee-fast-v">12</span> sat/vB</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="callout-mini" id="btc-send-summary">
+                  Estimated fee ~0.00000800 BTC ($0.76 USD). Funds remain self-custodial.
+                </div>
+
+                <button type="submit" class="btn btn-primary">Send Bitcoin</button>
+              </form>
+
+              <div class="confirm-card hidden" id="btc-send-confirm-card">
+                <div class="card-title-row" style="margin-bottom:4px;">
+                  <strong class="status-confirmed-title">Bitcoin Sent</strong>
+                  <span class="pill pill-ok" id="btc-confirm-badge">Confirmed</span>
+                </div>
+                <div class="muted" id="btc-confirm-summary">--</div>
+                <div class="inline-actions" style="margin-top:6px;">
+                  <span class="mono muted" id="btc-confirm-txid">--</span>
+                  <button type="button" class="btn-copy" id="btc-confirm-copy-btn">Copy TXID</button>
+                  <a class="btn-copy hidden" id="btc-confirm-explorer-link" target="_blank" rel="noopener noreferrer">Explorer &#8599;</a>
+                </div>
+              </div>
+
+              <div class="tech-toggle-row">
+                <button type="button" class="btn-link" id="btc-toggle-dev-local">Technical signing details &darr;</button>
+              </div>
+
+              <!-- DEVELOPER SIGNING GUTS (HIDDEN BY DEFAULT UNLESS DEV MODE ON OR LOCAL TOGGLE CLICKED) -->
+              <div class="tech-panel" id="btc-tech-panel">
+                <label class="field-label">Custom Fee Rate (sat/vB) &bull; Change routes to fresh HD key
+                  <input type="number" id="btc-fee-rate" min="1" value="5" />
+                </label>
+                <div style="margin-top:8px;">
+                  <div class="addr-label" style="margin-bottom:4px;">Coin Control (Spendable HD SegWit UTXOs)</div>
+                  <div id="btc-coin-control-list" class="utxo-list">
+                    <div class="muted">No spendable UTXOs loaded yet.</div>
+                  </div>
+                </div>
+                <div class="btn-pair" style="margin-top:8px;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btc-inspect-psbt-btn">Inspect BIP-174 PSBT</button>
+                </div>
+                <pre class="details-pre hidden" id="btc-tx-result" style="margin-top:8px;"></pre>
+              </div>
+            </div>
+
+            <!-- QUANTUM CHAIN QUICK SEND -->
+            <div id="send-panel-pq" class="hidden">
+              <form id="quick-send-form" class="stack-form">
+                <label class="field-label">Recipient Quantum Address (pq1...)
+                  <input type="text" id="send-to" placeholder="pq1..." required />
+                </label>
+                <div class="row-2">
+                  <label class="field-label">Asset
+                    <select id="send-asset">
+                      <option value="pqBTC">pqBTC</option>
+                      <option value="tAAPL">tAAPL</option>
+                      <option value="tNVDA">tNVDA</option>
+                    </select>
+                  </label>
+                  <label class="field-label">Amount (base units)
+                    <input type="number" id="send-amt" min="1" value="1000000" required />
+                  </label>
+                </div>
+                <div class="callout-mini">
+                  Signed locally using NIST FIPS 205 (SLH-DSA-SHA2-128s) on the Quantum Chain.
+                </div>
+                <button type="submit" class="btn btn-primary">Send on Quantum Chain</button>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 4: BRIDGE & SWAP -->
+        <div class="tab-page" id="page-bridge">
+          <div class="card">
+            <div class="card-title-row">
+              <span>Quantum Bridge</span>
+              <span class="pill pill-net" id="bridge-oracle-pill">BTC: $95,000</span>
+            </div>
+
+            <div class="tab-mini seg-3" id="bridge-mode-tabs">
+              <button type="button" class="tab-mini-btn active" data-bridge-mode="wrap">Wrap BTC</button>
+              <button type="button" class="tab-mini-btn" data-bridge-mode="swap">Swap (0.15%)</button>
+              <button type="button" class="tab-mini-btn" data-bridge-mode="unwrap">Unwrap BTC</button>
+            </div>
+
+            <div class="callout-warn hidden" id="bridge-pq-offline-note" style="margin-bottom:10px;">
+              Quantum Chain bridge node is offline in standalone L1 mode. Bitcoin L1 Receive, Send, and Shield work independently via Esplora.
+            </div>
+
+            <!-- WRAP -->
+            <div id="bridge-panel-wrap">
+              <div class="row-between" style="margin-bottom:6px;">
+                <span class="muted">Lower fees via the N-party Quantum Chain</span>
+                <span class="pill pill-ok" id="bridge-fee-pill">0.20% vs 0.50% direct</span>
+              </div>
+              <form id="bridge-deposit-form" class="stack-form">
+                <div class="row-2">
+                  <label class="field-label">Bridge Route
+                    <select id="bridge-route">
+                      <option value="QUANTUM_CHAIN">Quantum Chain (0.20% — Save 60%)</option>
+                      <option value="DIRECT_L1_BASIC">Direct L1 Basic (0.50%)</option>
+                    </select>
+                  </label>
+                  <label class="field-label">Destination
+                    <select id="bridge-dest-chain">
+                      <option value="QUANTUM_CHAIN">Quantum Chain (pqBTC)</option>
+                      <option value="EVM">EVM (qtBTC)</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="field-label hidden" id="bridge-evm-wrap">EVM Recipient (0x...)
+                  <input type="text" id="bridge-dest-evm" placeholder="0x..." />
+                </label>
+                <label class="field-label">Amount (satoshis)
+                  <input type="number" id="bridge-dep-sats" min="1000" value="10000000" required />
+                </label>
+                <div class="dev-only" style="padding:4px 0;">
+                  <label class="check-row">
+                    <input type="checkbox" id="bridge-dep-stark" />
+                    <span>Dev: Attach B32Q44Pow20 Recursive STARK (~45-90s)</span>
+                  </label>
+                  <button type="button" class="btn-copy" id="bridge-refresh-oracle-btn" style="margin-top:6px;">Refresh Spot Oracle</button>
+                </div>
+                <button type="submit" class="btn btn-primary">Wrap BTC to Quantum Chain</button>
+              </form>
+            </div>
+
+            <!-- SWAP -->
+            <div id="bridge-panel-swap" class="hidden">
+              <div class="tab-mini" id="swap-rail-tabs" style="margin-bottom:8px;">
+                <button type="button" class="tab-mini-btn active" data-swap-rail="pq">Quantum Chain Swap (0.15%)</button>
+                <button type="button" class="tab-mini-btn" data-swap-rail="l1">Native BTC L1 Swap (THORChain)</button>
+              </div>
+
+              <div id="swap-subpanel-pq">
+                <div class="row-between" style="margin-bottom:6px;">
+                  <span class="muted">Quantum Chain native bridge swap</span>
+                  <span class="pill pill-accent">0.15% vs 0.80% Direct</span>
+                </div>
+                <form id="bridge-swap-form" class="stack-form">
+                  <div class="row-2">
+                    <label class="field-label">From
+                      <select id="swap-in-asset">
+                        <option value="pqBTC">pqBTC</option>
+                        <option value="tAAPL">tAAPL</option>
+                        <option value="tNVDA">tNVDA</option>
+                      </select>
+                    </label>
+                    <label class="field-label">To
+                      <select id="swap-out-asset">
+                        <option value="tAAPL">tAAPL</option>
+                        <option value="pqBTC">pqBTC</option>
+                        <option value="tNVDA">tNVDA</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="row-2">
+                    <label class="field-label">Amount (base units)
+                      <input type="number" id="swap-amt" min="1000" value="1000000" required />
+                    </label>
+                    <label class="field-label">Deliver To
+                      <select id="swap-dest-chain">
+                        <option value="QUANTUM_CHAIN">Quantum Wallet</option>
+                        <option value="BITCOIN">Bitcoin (P2MR Simnet)</option>
+                        <option value="EVM">EVM (0x qtBTC)</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="field-label hidden" id="swap-dest-addr-wrap">Destination Address
+                    <input type="text" id="swap-dest-addr" placeholder="bcrt1z... or 0x..." />
+                  </label>
+                  <button type="submit" class="btn btn-primary">Swap Assets</button>
+                </form>
+              </div>
+
+              <!-- NATIVE BITCOIN L1 NON-CUSTODIAL SWAP (THORCHAIN) -->
+              <div id="swap-subpanel-l1" class="hidden">
+                <div class="row-between" style="margin-bottom:8px;">
+                  <span class="muted">Non-custodial BTC L1 &rarr; Native Asset</span>
+                  <span class="pill pill-net">THORChain Router</span>
+                </div>
+                <form id="l1-swap-form" class="stack-form">
+                  <div class="callout-mini" style="margin:0;">
+                    <div class="row-between">
+                      <strong class="addr-label" style="margin:0;">FROM &bull; BITCOIN L1</strong>
+                      <span class="mono muted" id="l1-swap-avail-btc">Available: -- BTC</span>
+                    </div>
+                    <div class="row-2" style="margin-top:6px;">
+                      <label class="field-label">Amount (sats)
+                        <input type="number" id="l1-swap-amt-sats" min="10000" step="1" value="100000" required />
+                      </label>
+                      <label class="field-label">Max Slippage
+                        <select id="l1-swap-slippage">
+                          <option value="50">0.5%</option>
+                          <option value="100" selected>1.0%</option>
+                          <option value="200">2.0%</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="callout-mini" style="margin:0;">
+                    <div class="row-between">
+                      <strong class="addr-label" style="margin:0;">TO &bull; ESTIMATED TARGET</strong>
+                      <span class="pill pill-info" id="l1-swap-est-label">Estimated</span>
+                    </div>
+                    <label class="field-label" style="margin-top:6px;">Receive Asset &amp; Chain
+                      <select id="l1-swap-target">
+                        <option value="ETH.ETH">Ethereum (ETH) &bull; Ethereum Mainnet</option>
+                        <option value="ETH.USDC-0XA0B86991C6218B36C1D19D4A2E9EB0CE3606EB48">USD Coin (USDC) &bull; Ethereum Mainnet</option>
+                        <option value="SOL.SOL">Solana (SOL) &bull; Solana Mainnet</option>
+                      </select>
+                    </label>
+                    <label class="field-label" style="margin-top:6px;">Destination Address
+                      <input type="text" id="l1-swap-dest-addr" placeholder="0x... or Solana Base58" required />
+                    </label>
+                  </div>
+
+                  <button type="submit" class="btn btn-secondary" id="l1-swap-quote-btn">Get Live Quote</button>
+                </form>
+
+                <div class="callout-warn hidden" id="l1-swap-unavailable" style="margin-top:10px;" role="status">
+                  Quote unavailable
+                </div>
+
+                <div class="shield-summary hidden" id="l1-swap-quote-box" style="margin-top:10px;">
+                  <div class="utxo-top">
+                    <strong>Live Router Quote (<span id="l1-swap-provider">THORChain</span>)</strong>
+                    <span class="pill pill-ok mono" id="l1-swap-expiry">--</span>
+                  </div>
+                  <div class="small-kv mono" id="l1-swap-quote-details" style="margin-top:6px;">--</div>
+                  <div class="callout-warn" id="l1-swap-risk-note" style="margin-top:8px;">
+                    Multi-leg swap settles first via BTC L1 inbound threshold vault before target chain delivery.
+                  </div>
+                  <button type="button" class="btn btn-primary" id="l1-swap-confirm-btn" style="width:100%;margin-top:8px;" disabled>Confirm and send swap</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- UNWRAP -->
+            <div id="bridge-panel-unwrap" class="hidden">
+              <div class="row-between" style="margin-bottom:6px;">
+                <span class="muted">Withdraw from Quantum Chain to Bitcoin</span>
+                <span class="pill pill-warn">0.12% Fee</span>
+              </div>
+              <form id="bridge-unwrap-form" class="stack-form">
+                <label class="field-label">Destination Bitcoin Address (SegWit / P2MR)
+                  <input type="text" id="unwrap-dest-btc" placeholder="bcrt1q... or bcrt1z..." required />
+                </label>
+                <label class="field-label">Amount (satoshis)
+                  <input type="number" id="unwrap-amt-sats" min="1000" value="5000000" required />
+                </label>
+                <button type="submit" class="btn btn-secondary">Unwrap to Bitcoin</button>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 5: QUANTUM SHIELD (BIP 360 / 361 HEALTH & MIGRATION) -->
+        <div class="tab-page" id="page-bip360">
+          <div class="card">
+            <div class="card-title-row">
+              <span>Quantum Shield Status</span>
+              <span class="pill pill-warn" id="bip360-lock-badge">Unavailable on this network</span>
+            </div>
+
+            <div class="security-graphic" style="margin-bottom:10px;" aria-hidden="true">
+              <svg viewBox="0 0 240 80" fill="none" stroke="#777D85" stroke-width="1">
+                <path d="M120 8v16M50 24h140M50 24v24M190 24v24M18 48h64M158 48h64M18 48v20M82 48v20M158 48v20M222 48v20"/>
+                <rect x="113" y="2" width="14" height="12" stroke="#D4FF40"/>
+                <g fill="#17191B"><rect x="11" y="62" width="14" height="12"/><rect x="75" y="62" width="14" height="12"/><rect x="151" y="62" width="14" height="12"/><rect x="215" y="62" width="14" height="12"/></g>
+              </svg>
+            </div>
+
+            <div class="shield-summary" id="shield-health-box">
+              <div class="shield-title" id="shield-health-title">Scanning your UTXOs...</div>
+              <div class="muted" id="shield-health-desc">Identifies quantum-vulnerable addresses (Taproot P2TR &amp; Legacy) before upgrades.</div>
+            </div>
+
+            <div class="row-2" style="margin-top:8px;">
+              <label class="field-label">Bitcoin Network
+                <select id="set-network">
+                  <option value="bip360-simnet">Local Simnet (BIP-360 Lab &middot; bcrt1z)</option>
+                  <option value="testnet4">Bitcoin Testnet4 (Live Esplora &middot; tb1q)</option>
+                  <option value="mainnet">Bitcoin Mainnet (Live SegWit &middot; bc1q)</option>
+                  <option value="regtest">Bitcoin Regtest (Local Core &middot; bcrt1z)</option>
+                  <option value="testnet">Bitcoin Testnet3 / Signet (tb1q)</option>
+                </select>
+              </label>
+              <label class="field-label dev-only">BIP 361 Policy Phase
+                <select id="set-bip361-phase">
+                  <option value="PHASE_A">PHASE_A (Block P2TR + Legacy)</option>
+                  <option value="PHASE_B">PHASE_B (Sunset Active)</option>
+                  <option value="OFF">OFF (Audit Only)</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="callout-mini" id="bip360-safety-note" style="margin-top:8px;">
+              Fresh SegWit addresses hide public keys until spend. Mainnet <code>bc1z</code> sends remain locked until Bitcoin activates BIP 360.
+            </div>
+
+            <div class="btn-pair" style="margin-top:10px;">
+              <button type="button" class="btn btn-secondary btn-sm hidden" id="sweep-fresh-segwit-btn">Sweep Exposed &rarr; Fresh SegWit</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="sweep-p2mr-btn">Sweep Exposed &rarr; P2MR</button>
+              <button type="button" class="btn btn-primary btn-sm" id="sweep-pqchain-btn">Move to Quantum Chain</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>Check Any Bitcoin Address</span>
+              <span class="eyebrow">Live exposure audit</span>
+            </div>
+            <form id="shield-scan-form" class="inline-input-btn">
+              <input type="text" id="shield-scan-addr" placeholder="Paste any Bitcoin address (bc1q... / bc1p... / tb1...)" required />
+              <button type="submit" class="btn btn-secondary btn-sm" id="shield-scan-btn">Audit</button>
+            </form>
+            <div id="shield-scan-result" class="shield-summary hidden" style="margin-top:10px;"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>UTXO Protection Audit</span>
+              <span class="muted" id="utxo-total-sats">0 sats</span>
+            </div>
+            <div id="utxo-list" class="utxo-list">
+              <div class="muted">No UTXOs tracked yet. Visit Receive to fund your wallet.</div>
+            </div>
+          </div>
+
+          <div class="card dev-only">
+            <div class="card-title-row">
+              <span>Developer: BIP 360 P2MR Script Tree (Parity=1)</span>
+              <span class="pill pill-ok">No Key-Path</span>
+            </div>
+            <div class="mono small-kv" id="p2mr-tree-info">--</div>
+          </div>
+        </div>
+
+        <!-- TAB 6: ACTIVITY -->
+        <div class="tab-page" id="page-activity">
+          <div class="card">
+            <div class="card-title-row">
+              <span>Recent Activity</span>
+              <span class="muted" id="activity-height">Live</span>
+            </div>
+            <div id="activity-list" class="activity-list">
+              <div class="muted">No transactions recorded yet.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 7: SETTINGS (SECRET PHRASE BACKUP + DEV MODE + NODE CONFIG) -->
+        <div class="tab-page" id="page-settings">
+          <div class="card">
+            <div class="card-title-row">
+              <span>Preferences</span>
+              <button type="button" class="btn-copy" id="settings-back-btn">&larr; Assets</button>
+            </div>
+
+            <div class="stack-form">
+              <label class="field-label">Active Bitcoin Network
+                <select id="settings-network-select">
+                  <option value="bip360-simnet">Local Simnet (BIP-360 Lab &middot; bcrt1z)</option>
+                  <option value="testnet4">Bitcoin Testnet4 (Live Esplora &middot; tb1q)</option>
+                  <option value="mainnet">Bitcoin Mainnet (Live SegWit &middot; bc1q)</option>
+                  <option value="regtest">Bitcoin Regtest (Local Core &middot; bcrt1z)</option>
+                  <option value="testnet">Bitcoin Testnet3 / Signet (tb1q)</option>
+                </select>
+              </label>
+
+              <label class="field-label">Auto-Lock Idle Timer
+                <select id="set-autolock">
+                  <option value="5">Lock after 5 minutes</option>
+                  <option value="15" selected>Lock after 15 minutes</option>
+                  <option value="30">Lock after 30 minutes</option>
+                  <option value="60">Lock after 60 minutes</option>
+                  <option value="0">Never auto-lock</option>
+                </select>
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div style="font-weight:600; font-size:12.5px;">Developer &amp; Signing Details</div>
+                  <div class="muted">Show BIP-174 PSBT hex, Coin Control, derivation paths &amp; BIP-360 script trees.</div>
+                </div>
+                <input type="checkbox" id="set-dev-mode-toggle" />
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>Connected Sites</span>
+              <span class="eyebrow" id="settings-origins-count">0 sites</span>
+            </div>
+            <div id="settings-origins-list" class="utxo-list">
+              <div class="muted">No sites connected yet.</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>Secret Recovery Phrase (12 Words)</span>
+              <span class="pill" id="settings-backup-pill">Saved</span>
+            </div>
+            <p class="muted" style="margin:0 0 8px;">
+              Never share these 12 words. Anyone with them can recreate all Bitcoin and Quantum Chain keys.
+            </p>
+            <form id="reveal-seed-form" class="inline-input-btn">
+              <input type="password" id="reveal-seed-pw" placeholder="Enter Vault Password" required />
+              <button type="submit" class="btn btn-secondary btn-sm">Reveal</button>
+            </form>
+
+            <div id="revealed-seed-box" class="hidden" style="margin-top:10px;">
+              <div id="revealed-seed-grid" class="seed-grid"></div>
+              <div class="btn-pair" style="margin-top:8px;">
+                <button type="button" class="btn btn-secondary btn-sm" id="revealed-seed-copy-btn">Copy Phrase</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="revealed-seed-hide-btn">Hide Words</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>Network &amp; Backend Nodes</span>
+            </div>
+            <details class="adv-details" id="settings-node-details">
+              <summary>Bitcoin L1 &amp; Quantum Chain RPC Settings</summary>
+              <form id="btc-backend-form" class="stack-form" style="margin-top:8px;">
+                <label class="field-label">Bitcoin Backend Mode
+                  <select id="set-btc-backend">
+                    <option value="SIMNET_LOCAL">Local Verifying Simnet (Default)</option>
+                    <option value="ESPLORA_HTTP">Live Esplora / Mempool.space</option>
+                    <option value="BITCOIN_CORE_RPC">Bitcoin Core / P2MR Regtest RPC</option>
+                  </select>
+                </label>
+                <label class="field-label">Esplora / Core RPC URL
+                  <input type="url" id="set-btc-backend-url" value="https://mempool.space/testnet4/api" />
+                </label>
+                <button type="submit" class="btn btn-secondary btn-sm">Save BTC Backend</button>
+              </form>
+
+              <form id="rpc-form" class="stack-form" style="margin-top:10px;">
+                <label class="field-label">Quantum Settlement Chain RPC
+                  <input type="url" id="set-rpc-url" value="http://127.0.0.1:3848" required />
+                </label>
+                <button type="submit" class="btn btn-secondary btn-sm">Save RPC Endpoint</button>
+              </form>
+            </details>
+            <div class="callout-mini" style="margin-top:8px;">
+              <strong>Security Standard:</strong> Post-quantum signatures use <strong>NIST FIPS 205 (SLH-DSA-SHA2-128s)</strong> only. Bitcoin L1 sends use SegWit v0 (RFC 6979) while mainnet <code>bc1z</code> stays locked pending soft-fork activation.
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>Reset Wallet</span>
+            </div>
+            <p class="muted" style="margin:0 0 8px;">Remove this encrypted vault from local storage so you can create or import another phrase.</p>
+            <button type="button" class="btn btn-danger btn-sm" id="settings-reset-btn">Reset / Remove Vault</button>
+          </div>
+        </div>
+      </div>
+
+      <nav class="w-nav" aria-label="Wallet navigation">
+        <button type="button" class="w-nav-btn active" data-tab="assets">Assets</button>
+        <button type="button" class="w-nav-btn nav-desktop-only" data-tab="receive">Receive</button>
+        <button type="button" class="w-nav-btn" data-tab="btc-send">Send</button>
+        <button type="button" class="w-nav-btn" data-tab="bridge">Bridge</button>
+        <button type="button" class="w-nav-btn" data-tab="bip360">Shield</button>
+        <button type="button" class="w-nav-btn" data-tab="activity">Activity</button>
+        <button type="button" class="w-nav-btn nav-desktop-only" data-tab="settings">Settings</button>
+      </nav>
+    </section>
+  </div>
+  <script src="./vendor/qrcode.min.js"></script>
+  <script type="module" src="./embed_bridge.js"></script>
+  <script type="module" src="./popup.js"></script>
+</body>
+</html>

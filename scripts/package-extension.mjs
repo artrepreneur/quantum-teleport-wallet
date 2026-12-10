@@ -1,0 +1,243 @@
+#!/usr/bin/env node
+'use strict';
+
+import { execFileSync } from 'child_process';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+const EXT_DIR = path.join(ROOT_DIR, 'wallet-extension');
+
+function parseArgs(argv) {
+  let outDir = path.join(ROOT_DIR, 'dist');
+  let checkOnly = false;
+  let production = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--out' && argv[i + 1]) {
+      outDir = path.resolve(process.cwd(), argv[++i]);
+    } else if (a === '--check-only') {
+      checkOnly = true;
+    } else if (a === '--production') {
+      production = true;
+    } else if (a === '--help' || a === '-h') {
+      console.log('Usage: node scripts/package-extension.mjs [--out dist] [--check-only] [--production]');
+      process.exit(0);
+    }
+  }
+  return { outDir, checkOnly, production };
+}
+
+function collectExtensionFiles(dir, relBase = '') {
+  const excludedNames = new Set(['.DS_Store', 'package.json', 'package-lock.json', 'README.md']);
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (excludedNames.has(entry.name) || entry.name.startsWith('.git') || entry.name.endsWith('.map')) {
+      continue;
+    }
+    const full = path.join(dir, entry.name);
+    const rel = relBase ? path.posix.join(relBase, entry.name) : entry.name;
+    if (entry.isDirectory()) {
+      results.push(...collectExtensionFiles(full, rel));
+    } else {
+      results.push({ full, rel });
+    }
+  }
+  return results;
+}
+
+function validateManifestAndSources() {
+  const manifestPath = path.join(EXT_DIR, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`Missing manifest.json at ${manifestPath}`);
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (manifest.manifest_version !== 3) {
+    throw new Error(`Expected manifest_version === 3, got ${manifest.manifest_version}`);
+  }
+  if (!manifest.name || !manifest.version) {
+    throw new Error('Manifest must specify non-empty name and version');
+  }
+
+  const csp = manifest.content_security_policy && manifest.content_security_policy.extension_pages;
+  if (!csp || !csp.includes("script-src 'self'")) {
+    throw new Error("Manifest content_security_policy.extension_pages must enforce script-src 'self'");
+  }
+  if (/unsafe-eval|unsafe-inline/i.test(csp)) {
+    throw new Error(`Unsafe CSP directive detected: ${csp}`);
+  }
+
+  for (const hp of manifest.host_permissions || []) {
+    if (hp === '<all_urls>' || hp === '*://*/*') {
+      throw new Error(`Overbroad host_permission forbidden for Chrome Web Store review: ${hp}`);
+    }
+  }
+
+  const requiredPaths = [];
+  for (const p of Object.values(manifest.icons || {})) requiredPaths.push(p);
+  if (manifest.action && manifest.action.default_popup) requiredPaths.push(manifest.action.default_popup);
+  if (manifest.action && manifest.action.default_icon) {
+    for (const p of Object.values(manifest.action.default_icon)) requiredPaths.push(p);
+  }
+  if (manifest.background && manifest.background.service_worker) {
+    requiredPaths.push(manifest.background.service_worker);
+  }
+  for (const cs of manifest.content_scripts || []) {
+    for (const jsPath of cs.js || []) requiredPaths.push(jsPath);
+  }
+  for (const rel of requiredPaths) {
+    const abs = path.join(EXT_DIR, rel);
+    if (!fs.existsSync(abs)) {
+      throw new Error(`Manifest references missing file: ${rel}`);
+    }
+  }
+
+  const files = collectExtensionFiles(EXT_DIR);
+  for (const { full, rel } of files) {
+    if (/\.(html|js|css)$/i.test(rel)) {
+      const content = fs.readFileSync(full, 'utf8');
+      if (/https?:\/\/(fonts\.|cdn\.|unpkg\.com|cdnjs\.|cdn\.jsdelivr)/i.test(content)) {
+        throw new Error(`External CDN/font URL forbidden in MV3 extension file: ${rel}`);
+      }
+      if (rel.endsWith('.html')) {
+        const scriptTags = content.match(/<script\b[^>]*>/gi) || [];
+        for (const tag of scriptTags) {
+          if (!/\bsrc\s*=/i.test(tag)) {
+            throw new Error(`Inline <script> without src= violates MV3 CSP in ${rel}`);
+          }
+        }
+        if (/\son[a-z]+\s*=/i.test(content)) {
+          throw new Error(`Inline on*= handler violates MV3 CSP in ${rel}`);
+        }
+      }
+      if (rel.endsWith('.js')) {
+        if (/\beval\s*\(|new\s+Function\s*\(/i.test(content)) {
+          throw new Error(`Dynamic code execution (eval / new Function) forbidden in MV3 extension: ${rel}`);
+        }
+      }
+    }
+  }
+
+  return { manifest, files };
+}
+
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function isLocalOriginPattern(pat) {
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(String(pat || '').trim());
+}
+
+function buildProductionManifest(manifest) {
+  const cloned = JSON.parse(JSON.stringify(manifest));
+  cloned.host_permissions = (cloned.host_permissions || []).filter((h) => !isLocalOriginPattern(h));
+  if (!cloned.host_permissions.includes('https://teleporter.finance/*')) {
+    throw new Error('Production manifest must include https://teleporter.finance/* in host_permissions');
+  }
+  if (cloned.host_permissions.some(isLocalOriginPattern)) {
+    throw new Error('Production manifest still contains localhost or 127.0.0.1 in host_permissions');
+  }
+  cloned.content_scripts = (cloned.content_scripts || []).map((cs) => {
+    const filteredMatches = (cs.matches || []).filter((m) => !isLocalOriginPattern(m));
+    if (!filteredMatches.includes('https://teleporter.finance/*')) {
+      throw new Error('Production content_scripts entry must include https://teleporter.finance/*');
+    }
+    if (filteredMatches.some(isLocalOriginPattern)) {
+      throw new Error('Production content_scripts still contains localhost or 127.0.0.1');
+    }
+    return { ...cs, matches: filteredMatches };
+  });
+  return cloned;
+}
+
+function main() {
+  const { outDir, checkOnly, production } = parseArgs(process.argv.slice(2));
+  const { manifest: rawManifest, files } = validateManifestAndSources();
+  const manifest = production ? buildProductionManifest(rawManifest) : rawManifest;
+  console.log(
+    `✓ Audited Quantum Teleport Wallet v${manifest.version}${production ? ' [production]' : ''} (${files.length} bundle files, MV3 CSP clean)`
+  );
+
+  if (checkOnly) {
+    return;
+  }
+
+  const bundleName = production
+    ? `quantum-teleport-wallet-v${manifest.version}-production`
+    : `quantum-teleport-wallet-v${manifest.version}`;
+  const stageDir = path.join(outDir, bundleName);
+  const zipPath = path.join(outDir, `${bundleName}.zip`);
+
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.rmSync(zipPath, { force: true });
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  let stagedCount = 0;
+  for (const { full, rel } of files) {
+    if (path.basename(rel) === '.DS_Store') {
+      throw new Error(`Unexpected .DS_Store in bundle list: ${rel}`);
+    }
+    if (production && rel === 'src/embed_bridge.js') {
+      continue;
+    }
+    const dest = path.join(stageDir, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (production && rel === 'manifest.json') {
+      fs.writeFileSync(dest, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+    } else if (production && rel === 'src/popup.html') {
+      const cleanedHtml = fs
+        .readFileSync(full, 'utf8')
+        .replace(/^\s*<script[^>]+embed_bridge\.js[^>]*><\/script>\r?\n?/gm, '');
+      if (cleanedHtml.includes('embed_bridge.js')) {
+        throw new Error('Production src/popup.html still references embed_bridge.js');
+      }
+      fs.writeFileSync(dest, cleanedHtml, 'utf8');
+    } else {
+      fs.copyFileSync(full, dest);
+    }
+    stagedCount += 1;
+  }
+
+  execFileSync('/usr/bin/zip', ['-q', '-r', '-X', zipPath, bundleName], { cwd: outDir });
+  const zipSha = sha256File(zipPath);
+  const manifestSha = sha256File(path.join(stageDir, 'manifest.json'));
+
+  const sumsPath = path.join(outDir, 'SHA256SUMS.txt');
+  fs.writeFileSync(
+    sumsPath,
+    `${zipSha}  ${bundleName}.zip\n${manifestSha}  ${bundleName}/manifest.json\n`,
+    'utf8'
+  );
+
+  const checklistPath = path.join(outDir, 'CHROME_WEB_STORE_CHECKLIST.md');
+  const checklist = [
+    `# Chrome Web Store Release Checklist — ${manifest.name} v${manifest.version}${production ? ' (Production)' : ''}`,
+    '',
+    `- **Bundle Zip:** \`${bundleName}.zip\` (\`sha256:${zipSha}\`)`,
+    `- **Files Packaged:** ${stagedCount} (zero \`.DS_Store\`, zero inline scripts, zero \`unsafe-eval\`${production ? ', zero `embed_bridge.js`' : ''})`,
+    `- **Privacy Policy URL:** https://teleporter.finance/site/privacy.html`,
+    `- **Production Origins:** ${(manifest.host_permissions || []).filter((h) => /teleporter\.finance/i.test(h)).join(', ')}`,
+    `- **CSP:** \`${manifest.content_security_policy.extension_pages}\``,
+    `- **Requested Permissions:** ${(manifest.permissions || []).map((p) => `\`${p}\``).join(', ')}`,
+    '- **Host Permissions Justification:**',
+    ...(manifest.host_permissions || []).map((h) => `  - \`${h}\``),
+    '- **Cryptography Accuracy Disclosure:**',
+    '  - Bitcoin L1 SegWit v0 (BIP-84) & BIP-174 PSBT signing (secp256k1 ECDSA)',
+    '  - Post-quantum Quantum Chain identity & tx signing: NIST FIPS 205 (`SLH-DSA-SHA2-128s`)',
+    '  - BIP-360 mainnet `bc1z` outputs remain hard-locked (`ERR_BIP360_MAINNET_NOT_ACTIVATED`)',
+    '  - Single-purpose description: Non-custodial Bitcoin & Quantum Teleport Chain browser wallet.',
+    '',
+  ].join('\n');
+  fs.writeFileSync(checklistPath, checklist, 'utf8');
+
+  console.log(`✓ Packaged Chrome Web Store archive: ${zipPath}`);
+  console.log(`✓ Wrote checksums: ${sumsPath}`);
+  console.log(`✓ Wrote checklist: ${checklistPath}`);
+}
+
+main();

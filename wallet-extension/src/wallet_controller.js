@@ -1,0 +1,1287 @@
+// Shared controller powering both the Chrome/Brave MV3 service worker (`background.js`)
+// and the in-browser floating plugin bridge (`embed_bridge.js`) without duplicated logic.
+
+import { bytesToHex } from './crypto/sha256.js';
+import { computePqTxDigest, slhSign } from './crypto/slh_dsa_128s.js';
+import {
+  assertP2mrSendSafe,
+  buildBip361MigrationPlan,
+  classifyBtcAddress,
+  classifyUtxoQuantumExposure,
+  enforceBip361SendPolicy,
+} from './crypto/bip360_bip361.js';
+import { buildAndSignBtcTransaction, estimateSegwitTxVbytes } from './crypto/btc_tx.js';
+import {
+  broadcastRawTxEsplora,
+  buildEsploraEndpoints,
+  defaultEsploraUrlForNetwork,
+  fetchAddressOverview,
+  fetchSpotBtcUsd,
+  fetchWalletEsploraSnapshot,
+  isLiveBitcoinNetwork,
+} from './crypto/esplora_client.js';
+import {
+  fetchLiveBtcSwapQuote,
+  isQuoteExpired,
+} from './crypto/swap_router.js';
+import {
+  VAULT_MIN_PASSWORD_LEN,
+  VAULT_PBKDF2_ITERATIONS,
+  decryptVault,
+  deriveWalletStateFromMnemonic,
+  encryptVault,
+  generateMnemonic12,
+  normalizeMnemonic,
+  resolveVaultIterations,
+  signPqMessageWithVault,
+} from './crypto/vault.js';
+
+export const STORAGE_KEY_VAULT = 'qt_wallet_vault_v1';
+export const LEGACY_STORAGE_KEY_VAULT = 'lss_pq_wallet_vault_v1';
+export const STORAGE_KEY_SETTINGS = 'qt_wallet_settings_v1';
+export const LEGACY_STORAGE_KEY_SETTINGS = 'lss_pq_wallet_settings_v1';
+export const STORAGE_KEY_SESSION = 'qt_wallet_session_unlocked_v1';
+export const LEGACY_STORAGE_KEY_SESSION = 'lss_pq_wallet_session_unlocked_v1';
+export const STORAGE_KEY_LAST_ACTIVE = 'qt_wallet_last_active_v1';
+export const STORAGE_KEY_LOCAL_TXS = 'qt_wallet_local_txs_v1';
+export const PQ_CHAIN_ID = 7777;
+
+export function createWalletController({
+  defaultRpcUrl = 'http://127.0.0.1:3848',
+  storage,
+  requestApproval,
+  onStateChanged = () => {},
+  embeddedFlag = false,
+  fetchImpl = null,
+  nowFn = () => Date.now(),
+}) {
+  let unlockedWallet = null;
+  const activeFetch = (...args) => {
+    const fn = fetchImpl || globalThis.fetch;
+    if (typeof fn !== 'function') throw new Error('Fetch API unavailable');
+    return fn(...args);
+  };
+
+  async function readWithMigration(getFn, setFn, key, legacyKey) {
+    const current = await getFn(key);
+    if (current !== undefined && current !== null) return current;
+    if (!legacyKey) return undefined;
+    const legacy = await getFn(legacyKey);
+    if (legacy !== undefined && legacy !== null) {
+      await setFn(key, legacy);
+      return legacy;
+    }
+    return undefined;
+  }
+
+  async function getVaultBlob() {
+    return readWithMigration(storage.getLocal, storage.setLocal, STORAGE_KEY_VAULT, LEGACY_STORAGE_KEY_VAULT);
+  }
+
+  async function getSettings() {
+    const res = await readWithMigration(
+      storage.getLocal,
+      storage.setLocal,
+      STORAGE_KEY_SETTINGS,
+      LEGACY_STORAGE_KEY_SETTINGS
+    );
+    return Object.assign(
+      {
+        rpcUrl: typeof defaultRpcUrl === 'function' ? defaultRpcUrl() : defaultRpcUrl,
+        network: 'bip360-simnet',
+        bip361Phase: 'PHASE_A',
+        bip360MainnetActive: false,
+        connectedOrigins: {},
+        btcIndex: 0,
+        changeIndex: 0,
+        btcBackendMode: 'SIMNET_LOCAL',
+        esploraUrl: 'https://mempool.space/testnet4/api',
+        autoLockMinutes: 15,
+        developerMode: false,
+        seedBackedUp: false,
+      },
+      res || {}
+    );
+  }
+
+  async function saveSettings(next) {
+    await storage.setLocal(STORAGE_KEY_SETTINGS, next);
+    return next;
+  }
+
+  async function touchActivity() {
+    await storage.setSession(STORAGE_KEY_LAST_ACTIVE, Number(nowFn()));
+  }
+
+  async function ensureSessionLoaded() {
+    if (!unlockedWallet) {
+      const res = await readWithMigration(
+        storage.getSession,
+        storage.setSession,
+        STORAGE_KEY_SESSION,
+        LEGACY_STORAGE_KEY_SESSION
+      );
+      if (res && res.pqAddress) {
+        unlockedWallet = res;
+      }
+    }
+    if (!unlockedWallet) return null;
+
+    const settings = await getSettings();
+    const timeoutMin = Number(settings.autoLockMinutes ?? 15);
+    if (timeoutMin > 0) {
+      const lastActive = await storage.getSession(STORAGE_KEY_LAST_ACTIVE);
+      if (lastActive !== undefined && lastActive !== null) {
+        const elapsedMs = Number(nowFn()) - Number(lastActive);
+        if (elapsedMs > timeoutMin * 60 * 1000) {
+          unlockedWallet = null;
+          await storage.setSession(STORAGE_KEY_SESSION, null);
+          await storage.setSession(LEGACY_STORAGE_KEY_SESSION, null);
+          await storage.setSession(STORAGE_KEY_LAST_ACTIVE, null);
+          return null;
+        }
+      } else {
+        await touchActivity();
+      }
+    }
+    return unlockedWallet;
+  }
+
+  async function setSessionWallet(wallet) {
+    unlockedWallet = wallet;
+    await storage.setSession(STORAGE_KEY_SESSION, wallet);
+    if (!wallet) {
+      await storage.setSession(LEGACY_STORAGE_KEY_SESSION, null);
+      await storage.setSession(STORAGE_KEY_LAST_ACTIVE, null);
+    } else {
+      await touchActivity();
+    }
+  }
+
+  async function hasVaultStored() {
+    const res = await getVaultBlob();
+    return Boolean(res);
+  }
+
+  function publicAccountView(wallet, settings) {
+    if (!wallet) return null;
+    return {
+      pqAddress: wallet.pqAddress,
+      pqPubKeyHex: wallet.pqPkHex,
+      btcPath: wallet.btcPath,
+      btcIndex: wallet.btcIndex ?? settings.btcIndex ?? 0,
+      changeIndex: wallet.changeIndex ?? settings.changeIndex ?? 0,
+      btcSegwitAddress: wallet.btcP2wpkhAddress,
+      btcP2wshAddress: wallet.btcP2wshAddress,
+      btcChangeAddress: wallet.btcChangeAddress,
+      btcChangePath: wallet.btcChangePath,
+      btcPubCompressedHex: wallet.btcPubCompressedHex,
+      hdReceiveAddresses: (wallet.btcHdKeys || []).map((k) => ({
+        path: k.path,
+        change: k.change,
+        index: k.index,
+        p2wpkhAddress: k.p2wpkhAddress,
+        p2wshAddress: k.p2wshAddress,
+      })),
+      btcP2mrAddress: wallet.p2mrAddress,
+      p2mrMerkleRootHex: wallet.p2mrMerkleRootHex,
+      p2mrScriptPubKeyHex: wallet.p2mrScriptPubKeyHex,
+      p2mrLeaves: wallet.p2mrLeaves,
+      network: settings.network,
+      bip361Phase: settings.bip361Phase,
+      bip360MainnetActive: settings.bip360MainnetActive,
+      btcBackendMode: settings.btcBackendMode || 'SIMNET_LOCAL',
+      standard: 'NIST-FIPS-205-SLH-DSA-SHA2-128s',
+      embeddedPlugin: embeddedFlag,
+    };
+  }
+
+  async function fetchJson(url, opts = {}) {
+    const res = await activeFetch(url, {
+      method: opts.method || 'GET',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {}),
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: opts.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status} from ${url}`);
+    }
+    return data;
+  }
+
+  async function appendLocalTxRecord(network, record) {
+    const map = (await storage.getLocal(STORAGE_KEY_LOCAL_TXS)) || {};
+    const list = Array.isArray(map[network]) ? map[network] : [];
+    const deduped = [record, ...list.filter((t) => t.txid !== record.txid)].slice(0, 20);
+    map[network] = deduped;
+    await storage.setLocal(STORAGE_KEY_LOCAL_TXS, map);
+  }
+
+  async function getLocalTxRecords(network) {
+    const map = (await storage.getLocal(STORAGE_KEY_LOCAL_TXS)) || {};
+    return Array.isArray(map[network]) ? map[network] : [];
+  }
+
+  function getWalletBtcAddressSet(wallet) {
+    const addrs = new Set();
+    if (!wallet) return addrs;
+    addrs.add(wallet.btcP2wpkhAddress);
+    if (wallet.btcP2wshAddress) addrs.add(wallet.btcP2wshAddress);
+    if (wallet.btcChangeAddress) addrs.add(wallet.btcChangeAddress);
+    if (wallet.p2mrAddress) addrs.add(wallet.p2mrAddress);
+    for (const k of wallet.btcHdKeys || []) {
+      addrs.add(k.p2wpkhAddress);
+      addrs.add(k.p2wshAddress);
+    }
+    return addrs;
+  }
+
+  function getSignableBtcAddressSet(wallet) {
+    const addrs = new Set();
+    for (const k of wallet?.btcHdKeys || []) {
+      addrs.add(k.p2wpkhAddress);
+      addrs.add(k.p2wshAddress);
+    }
+    return addrs;
+  }
+
+  function auditUtxoList(utxos, signableSet, externalReused = []) {
+    const unspent = (utxos || []).filter((u) => !u.spent);
+    const addrCounts = new Map();
+    for (const u of utxos || []) {
+      addrCounts.set(u.address, (addrCounts.get(u.address) || 0) + 1);
+    }
+    const reusedSet = new Set(externalReused || []);
+    for (const [addr, count] of addrCounts.entries()) {
+      if (count > 1) reusedSet.add(addr);
+    }
+    for (const u of utxos || []) {
+      if (u.addressReused && u.address) reusedSet.add(u.address);
+    }
+    const reused = Array.from(reusedSet);
+    return unspent.map((u) => ({
+      ...u,
+      signable: signableSet ? signableSet.has(u.address) : false,
+      audit: classifyUtxoQuantumExposure(u, { reusedAddresses: reused }),
+    }));
+  }
+
+  async function fetchOptionalPqOverlay(base, wallet) {
+    if (!base || !/^https?:\/\//i.test(base)) return null;
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ac ? setTimeout(() => ac.abort(), 1500) : null;
+    try {
+      const [chainResp, acctResp] = await Promise.all([
+        fetchJson(`${base}/api/pq-chain/state`, { signal: ac ? ac.signal : undefined }),
+        fetchJson(`${base}/api/pq-chain/account/${encodeURIComponent(wallet.pqAddress)}`, {
+          signal: ac ? ac.signal : undefined,
+        }),
+      ]);
+      return {
+        chainState: chainResp.pqChain || chainResp,
+        account: acctResp.account,
+        btcUtxos: acctResp.btcUtxos || [],
+        recentTxs: acctResp.recentTxs || [],
+      };
+    } catch (_) {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function fetchChainSnapshot(settings, wallet) {
+    if (!wallet) return { online: false };
+    const base = String(settings.rpcUrl || '').replace(/\/$/, '');
+    const signableSet = getSignableBtcAddressSet(wallet);
+    const useDirectEsplora =
+      settings.btcBackendMode === 'ESPLORA_HTTP' ||
+      (isLiveBitcoinNetwork(settings.network) && settings.btcBackendMode !== 'BITCOIN_CORE_RPC');
+
+    if (useDirectEsplora) {
+      try {
+        const [esploraSnap, spotRates, pqOverlay, localTxs] = await Promise.all([
+          fetchWalletEsploraSnapshot({
+            network: settings.network,
+            esploraUrl: settings.esploraUrl,
+            addresses: Array.from(getWalletBtcAddressSet(wallet)),
+            fetchImpl: activeFetch,
+          }),
+          fetchSpotBtcUsd({ fetchImpl: activeFetch }),
+          fetchOptionalPqOverlay(base, wallet),
+          getLocalTxRecords(settings.network),
+        ]);
+
+        const l1Audited = auditUtxoList(esploraSnap.utxos || [], signableSet, esploraSnap.reusedAddresses || []);
+        const pqAudited = pqOverlay ? auditUtxoList(pqOverlay.btcUtxos || [], signableSet) : [];
+
+        let spendableSegwitSats = 0;
+        let p2mrSats = 0;
+        let exposedP2trSats = 0;
+        let legacyExposedSats = 0;
+        for (const u of l1Audited) {
+          if (u.signable) spendableSegwitSats += Number(u.valueSats || 0);
+          else if (u.scriptType === 'P2MR') p2mrSats += Number(u.valueSats || 0);
+          else if (u.scriptType === 'P2TR') exposedP2trSats += Number(u.valueSats || 0);
+          else legacyExposedSats += Number(u.valueSats || 0);
+        }
+
+        const mergedTxMap = new Map();
+        for (const t of esploraSnap.recentTxs || []) {
+          if (t && t.txid) mergedTxMap.set(t.txid, t);
+        }
+        for (const lt of localTxs) {
+          if (lt && lt.txid && !mergedTxMap.has(lt.txid)) mergedTxMap.set(lt.txid, lt);
+        }
+        const recentL1Txs = Array.from(mergedTxMap.values())
+          .sort((a, b) => Number(a.timestampMs || 0) - Number(b.timestampMs || 0));
+
+        return {
+          online: true,
+          btcL1Online: true,
+          pqChainOnline: Boolean(pqOverlay),
+          chainState: pqOverlay ? pqOverlay.chainState : { height: 0, mode: 'STANDALONE_L1_ONLY' },
+          account: pqOverlay ? pqOverlay.account : { balances: { pqBTC: 0, tAAPL: 0, tNVDA: 0 }, nonce: 0 },
+          btcUtxos: pqAudited,
+          btcL1Utxos: l1Audited,
+          auditedAddresses: esploraSnap.auditedAddresses || [],
+          btcBalance: {
+            spendableSegwitSats,
+            p2mrSats,
+            exposedP2trSats,
+            totalSats: spendableSegwitSats + p2mrSats + exposedP2trSats + legacyExposedSats,
+          },
+          btcFees: esploraSnap.fees,
+          btcL1Status: {
+            mode: 'ESPLORA_HTTP',
+            network: settings.network,
+            endpoint: esploraSnap.endpoint,
+            blockHeight: esploraSnap.blockHeight,
+            recentTxs: recentL1Txs,
+          },
+          oracleRates: spotRates,
+          recentTxs: pqOverlay ? pqOverlay.recentTxs || [] : [],
+        };
+      } catch (err) {
+        return { online: false, btcL1Online: false, pqChainOnline: false, error: err.message };
+      }
+    }
+
+    try {
+      const addrQuery = encodeURIComponent(Array.from(getWalletBtcAddressSet(wallet)).join(','));
+      const [chainResp, acctResp, l1UtxoResp, l1FeesResp, l1StatusResp, oracleResp] = await Promise.all([
+        fetchJson(`${base}/api/pq-chain/state`),
+        fetchJson(`${base}/api/pq-chain/account/${encodeURIComponent(wallet.pqAddress)}`),
+        fetchJson(`${base}/api/btc-l1/utxos?addresses=${addrQuery}`).catch(() => ({ utxos: [] })),
+        fetchJson(`${base}/api/btc-l1/fees`).catch(() => ({ slowSatVb: 2, normalSatVb: 5, fastSatVb: 12 })),
+        fetchJson(`${base}/api/btc-l1/status`).catch(() => ({ btcL1: { mode: 'SIMNET_LOCAL' } })),
+        fetchJson(`${base}/api/pq-chain/oracle/rates`).catch(() => ({ rates: { btcUsd: 95000, mode: 'FALLBACK_SIMNET' } })),
+      ]);
+
+      const pqAudited = auditUtxoList(acctResp.btcUtxos || [], signableSet);
+      const l1Audited = auditUtxoList(l1UtxoResp.utxos || [], signableSet);
+
+      let spendableSegwitSats = 0;
+      let p2mrSats = 0;
+      let exposedP2trSats = 0;
+      for (const u of l1Audited) {
+        if (u.signable) spendableSegwitSats += Number(u.valueSats || 0);
+        else if (u.scriptType === 'P2MR') p2mrSats += Number(u.valueSats || 0);
+        else if (u.scriptType === 'P2TR') exposedP2trSats += Number(u.valueSats || 0);
+      }
+
+      return {
+        online: true,
+        btcL1Online: true,
+        pqChainOnline: true,
+        chainState: chainResp.pqChain || chainResp,
+        account: acctResp.account,
+        btcUtxos: pqAudited,
+        btcL1Utxos: l1Audited,
+        btcBalance: {
+          spendableSegwitSats,
+          p2mrSats,
+          exposedP2trSats,
+          totalSats: spendableSegwitSats + p2mrSats + exposedP2trSats,
+        },
+        btcFees: l1FeesResp,
+        btcL1Status: l1StatusResp.btcL1 || l1StatusResp,
+        oracleRates: oracleResp.rates || oracleResp,
+        recentTxs: acctResp.recentTxs || [],
+      };
+    } catch (err) {
+      return { online: false, btcL1Online: false, pqChainOnline: false, error: err.message };
+    }
+  }
+
+  function signPqTxLocally(wallet, txDraft) {
+    const tx = {
+      chainId: Number(txDraft.chainId || PQ_CHAIN_ID),
+      txType: String(txDraft.txType || 'PQ_TRANSFER'),
+      fromAddress: wallet.pqAddress,
+      fromPkHex: wallet.pqPkHex,
+      nonce: Number(txDraft.nonce),
+      assetSymbol: String(txDraft.assetSymbol || 'pqBTC'),
+      amountUnits: Number(txDraft.amountUnits),
+      toAddress: String(txDraft.toAddress || ''),
+      destChain: String(txDraft.destChain || ''),
+      destAddress: String(txDraft.destAddress || ''),
+      memo: String(txDraft.memo || ''),
+      timestampSecs: Number(txDraft.timestampSecs || Math.floor(Date.now() / 1000)),
+      slhSigHex: '',
+    };
+    const digest = computePqTxDigest(tx);
+    const sig = slhSign(wallet.pqSkHex, digest);
+    tx.slhSigHex = '0x' + bytesToHex(sig);
+    return { tx, txDigestHex: '0x' + bytesToHex(digest) };
+  }
+
+  async function buildBtcTxFromWallet(wallet, settings, params = {}) {
+    const snap = await fetchChainSnapshot(settings, wallet);
+    const mergedUtxos = [...(snap.btcL1Utxos || [])];
+    return buildAndSignBtcTransaction({
+      utxos: mergedUtxos,
+      toAddress: String(params.toAddress || '').trim(),
+      amountSats: Number(params.amountSats),
+      feeRateSatVb: Number(params.feeRateSatVb || snap.btcFees?.normalSatVb || 5),
+      changeAddress: wallet.btcChangeAddress,
+      keys: wallet.btcHdKeys,
+      selectedUtxoIds: Array.isArray(params.selectedUtxoIds) ? params.selectedUtxoIds : null,
+      network: settings.network,
+      bip361Phase: settings.bip361Phase,
+      bip360MainnetActive: settings.bip360MainnetActive,
+      opReturnMemo: params.opReturnMemo || '',
+    });
+  }
+
+  async function broadcastAndRecordBtcTx(wallet, settings, base, built, opts = {}) {
+    const useDirectEsplora =
+      settings.btcBackendMode === 'ESPLORA_HTTP' ||
+      (isLiveBitcoinNetwork(settings.network) && settings.btcBackendMode !== 'BITCOIN_CORE_RPC');
+
+    let res;
+    if (useDirectEsplora) {
+      res = await broadcastRawTxEsplora({
+        network: settings.network,
+        esploraUrl: settings.esploraUrl,
+        rawTxHex: built.rawTxHex,
+        fetchImpl: activeFetch,
+      });
+      await appendLocalTxRecord(settings.network, {
+        txid: res.txid,
+        direction: 'OUT',
+        totalOutSats: built.amountSats || Number(opts.amountSats || 0),
+        feeSats: built.feeSats || null,
+        vbytes: built.vbytes || null,
+        confirmed: false,
+        blockHeight: null,
+        timestampMs: Number(nowFn()),
+        backend: 'ESPLORA_HTTP',
+        explorerUrl: res.explorerUrl,
+        swapMeta: opts.swapMeta || null,
+      });
+    } else {
+      res = await fetchJson(`${base}/api/btc-l1/broadcast`, {
+        method: 'POST',
+        body: {
+          rawTxHex: built.rawTxHex,
+          bip361Phase: settings.bip361Phase,
+          bip360MainnetActive: settings.bip360MainnetActive,
+        },
+      });
+    }
+
+    if (built.changeSats && built.changeSats > 546) {
+      settings.changeIndex = Number(settings.changeIndex || 0) + 1;
+      await saveSettings(settings);
+      const rederived = deriveWalletStateFromMnemonic(
+        wallet.mnemonic,
+        settings.network,
+        settings.btcIndex || 0,
+        settings.changeIndex
+      );
+      await setSessionWallet(rederived);
+    }
+    await notifyChange();
+    return res;
+  }
+
+  async function notifyChange() {
+    const settings = await getSettings();
+    const wallet = await ensureSessionLoaded();
+    try {
+      await onStateChanged({
+        hasVault: await hasVaultStored(),
+        unlocked: Boolean(wallet),
+        account: publicAccountView(wallet, settings),
+      });
+    } catch (_) {}
+  }
+
+  async function handleUiMessage(msg) {
+    const settings = await getSettings();
+    const wallet = await ensureSessionLoaded();
+    const base = String(settings.rpcUrl || '').replace(/\/$/, '');
+
+    switch (msg.type) {
+      case 'LSS_UI_GET_STATE': {
+        const hasVault = await hasVaultStored();
+        const chainSnapshot = wallet ? await fetchChainSnapshot(settings, wallet) : null;
+        return {
+          hasVault,
+          unlocked: Boolean(wallet),
+          account: publicAccountView(wallet, settings),
+          settings,
+          chainSnapshot,
+        };
+      }
+
+      case 'LSS_UI_GENERATE_MNEMONIC':
+        return { mnemonic: generateMnemonic12() };
+
+      case 'LSS_UI_CREATE_OR_IMPORT': {
+        const mnemonic = msg.mnemonic ? normalizeMnemonic(msg.mnemonic) : generateMnemonic12();
+        settings.btcIndex = 0;
+        settings.changeIndex = 0;
+        if (typeof msg.seedBackedUp === 'boolean') settings.seedBackedUp = msg.seedBackedUp;
+        await saveSettings(settings);
+        const derived = deriveWalletStateFromMnemonic(mnemonic, settings.network, 0, 0);
+        const vaultBlob = await encryptVault({ mnemonic, btcIndex: 0, changeIndex: 0 }, msg.password);
+        await storage.setLocal(STORAGE_KEY_VAULT, vaultBlob);
+        await setSessionWallet(derived);
+        await notifyChange();
+        return { account: publicAccountView(derived, settings), mnemonic, settings };
+      }
+
+      case 'LSS_UI_UNLOCK': {
+        const vaultBlob = await getVaultBlob();
+        if (!vaultBlob) throw new Error('No wallet initialized');
+        const plain = await decryptVault(vaultBlob, msg.password);
+        const btcIdx = plain.btcIndex ?? settings.btcIndex ?? 0;
+        const chgIdx = plain.changeIndex ?? settings.changeIndex ?? 0;
+        if (
+          resolveVaultIterations(vaultBlob) < VAULT_PBKDF2_ITERATIONS &&
+          String(msg.password || '').length >= VAULT_MIN_PASSWORD_LEN
+        ) {
+          const upgradedBlob = await encryptVault(
+            { mnemonic: plain.mnemonic, btcIndex: btcIdx, changeIndex: chgIdx },
+            msg.password
+          );
+          await storage.setLocal(STORAGE_KEY_VAULT, upgradedBlob);
+        }
+        const derived = deriveWalletStateFromMnemonic(plain.mnemonic, settings.network, btcIdx, chgIdx);
+        await setSessionWallet(derived);
+        await notifyChange();
+        return { account: publicAccountView(derived, settings) };
+      }
+
+      case 'LSS_UI_LOCK': {
+        await setSessionWallet(null);
+        await notifyChange();
+        return { locked: true };
+      }
+
+      case 'LSS_UI_NEXT_BTC_ADDRESS': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        settings.btcIndex = Number(settings.btcIndex || 0) + 1;
+        await saveSettings(settings);
+        const rederived = deriveWalletStateFromMnemonic(
+          wallet.mnemonic,
+          settings.network,
+          settings.btcIndex,
+          settings.changeIndex || 0
+        );
+        await setSessionWallet(rederived);
+        await notifyChange();
+        return { account: publicAccountView(rederived, settings) };
+      }
+
+      case 'LSS_UI_TOUCH_ACTIVITY': {
+        if (wallet) await touchActivity();
+        return { unlocked: Boolean(wallet) };
+      }
+
+      case 'LSS_UI_DISCONNECT_ORIGIN': {
+        const originToDrop = String(msg.origin || '').trim();
+        if (originToDrop && settings.connectedOrigins && settings.connectedOrigins[originToDrop]) {
+          delete settings.connectedOrigins[originToDrop];
+          await saveSettings(settings);
+          await notifyChange();
+        }
+        return { connectedOrigins: settings.connectedOrigins || {} };
+      }
+
+      case 'LSS_UI_AUDIT_EXTERNAL_ADDRESS': {
+        const addr = String(msg.address || '').trim();
+        if (!addr) throw new Error('Bitcoin address is required to audit');
+        const cls = classifyBtcAddress(addr);
+        let targetNet = settings.network;
+        if (cls.hrp === 'bc') targetNet = 'mainnet';
+        else if (cls.hrp === 'tb' && !isLiveBitcoinNetwork(settings.network)) targetNet = 'testnet4';
+
+        let overview = null;
+        if ((settings.btcBackendMode === 'ESPLORA_HTTP' || isLiveBitcoinNetwork(targetNet)) && msg.useEsplora !== false) {
+          try {
+            const endpoints = buildEsploraEndpoints(targetNet, targetNet === settings.network ? settings.esploraUrl : '');
+            overview = await fetchAddressOverview(endpoints, addr, { fetchImpl: activeFetch });
+          } catch (_) {}
+        }
+        const audit = classifyUtxoQuantumExposure(
+          { address: addr, scriptType: cls.type, hrp: cls.hrp, addressReused: Boolean(overview?.hasSpentOnChain) },
+          {}
+        );
+        return {
+          address: addr,
+          network: targetNet,
+          classification: cls,
+          audit,
+          overview,
+          liveOnChainChecked: Boolean(overview),
+        };
+      }
+
+      case 'LSS_UI_SET_SETTINGS': {
+        if (wallet) await touchActivity();
+        if (msg.network) {
+          if (msg.network === 'mainnet' && msg.bip360MainnetActive === true) {
+            assertP2mrSendSafe('mainnet', true);
+          }
+          settings.network = msg.network;
+          if (!msg.btcBackendMode) {
+            if (isLiveBitcoinNetwork(msg.network)) {
+              settings.btcBackendMode = 'ESPLORA_HTTP';
+              settings.esploraUrl = defaultEsploraUrlForNetwork(msg.network);
+            } else if (settings.btcBackendMode === 'ESPLORA_HTTP') {
+              settings.btcBackendMode = 'SIMNET_LOCAL';
+            }
+          }
+        }
+        if (msg.btcBackendMode) settings.btcBackendMode = String(msg.btcBackendMode).toUpperCase();
+        if (msg.esploraUrl) settings.esploraUrl = String(msg.esploraUrl).trim();
+        if (msg.bip361Phase) settings.bip361Phase = String(msg.bip361Phase).toUpperCase();
+        if (typeof msg.bip360MainnetActive === 'boolean') settings.bip360MainnetActive = msg.bip360MainnetActive;
+        if (typeof msg.developerMode === 'boolean') settings.developerMode = msg.developerMode;
+        if (typeof msg.seedBackedUp === 'boolean') settings.seedBackedUp = msg.seedBackedUp;
+        if (msg.autoLockMinutes !== undefined && Number.isFinite(Number(msg.autoLockMinutes))) {
+          settings.autoLockMinutes = Math.max(0, Number(msg.autoLockMinutes));
+        }
+        if (msg.rpcUrl) settings.rpcUrl = String(msg.rpcUrl).trim();
+        await saveSettings(settings);
+        if (wallet) {
+          const rederived = deriveWalletStateFromMnemonic(
+            wallet.mnemonic,
+            settings.network,
+            settings.btcIndex || 0,
+            settings.changeIndex || 0
+          );
+          await setSessionWallet(rederived);
+        }
+        await notifyChange();
+        return { settings, account: publicAccountView(await ensureSessionLoaded(), settings) };
+      }
+
+      case 'LSS_UI_SET_BTC_BACKEND': {
+        if (wallet) await touchActivity();
+        if (msg.mode) settings.btcBackendMode = String(msg.mode).toUpperCase();
+        if (msg.esploraUrl) settings.esploraUrl = String(msg.esploraUrl).trim();
+        await saveSettings(settings);
+        if (settings.btcBackendMode === 'ESPLORA_HTTP') {
+          await notifyChange();
+          return {
+            ok: true,
+            mode: 'ESPLORA_HTTP',
+            network: settings.network,
+            esploraUrl: settings.esploraUrl || defaultEsploraUrlForNetwork(settings.network),
+          };
+        }
+        const out = await fetchJson(`${base}/api/btc-l1/config`, {
+          method: 'POST',
+          body: {
+            mode: settings.btcBackendMode,
+            network: settings.network,
+            esploraUrl: msg.esploraUrl || settings.esploraUrl,
+            coreRpcUrl: msg.coreRpcUrl,
+            coreRpcUser: msg.coreRpcUser,
+            coreRpcPass: msg.coreRpcPass,
+          },
+        });
+        await notifyChange();
+        return out;
+      }
+
+      case 'LSS_UI_REFRESH_ORACLE':
+        return fetchJson(`${base}/api/pq-chain/oracle/refresh`, { method: 'POST', body: {} });
+
+      case 'LSS_UI_SEED_BTC': {
+        if (!wallet) throw new Error('Wallet locked');
+        const [pqSeed, l1Seed] = await Promise.all([
+          fetchJson(`${base}/api/pq-chain/faucet-btc-utxos`, {
+            method: 'POST',
+            body: {
+              pqAddress: wallet.pqAddress,
+              pqPkHex: wallet.pqPkHex,
+              p2wpkhAddress: wallet.btcP2wpkhAddress,
+              p2mrAddress: wallet.p2mrAddress,
+              p2mrScriptPubKeyHex: wallet.p2mrScriptPubKeyHex,
+            },
+          }),
+          fetchJson(`${base}/api/btc-l1/faucet`, {
+            method: 'POST',
+            body: {
+              receiveP2wpkh: wallet.btcP2wpkhAddress,
+              receiveP2wsh: wallet.btcP2wshAddress,
+              receiveP2mr: wallet.p2mrAddress,
+              p2mrScriptPubKeyHex: wallet.p2mrScriptPubKeyHex,
+              ownerPqAddress: wallet.pqAddress,
+            },
+          }),
+        ]);
+        await notifyChange();
+        return { ok: true, pqSeeded: pqSeed.seeded, l1Seeded: l1Seed.seeded };
+      }
+
+      case 'LSS_UI_CLASSIFY_BTC_ADDRESS':
+        return { classification: classifyBtcAddress(msg.address || '') };
+
+      case 'LSS_UI_BUILD_BTC_PSBT': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        return buildBtcTxFromWallet(wallet, settings, msg);
+      }
+
+      case 'LSS_UI_SEND_BTC_L1': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const built = msg.rawTxHex ? { rawTxHex: msg.rawTxHex } : await buildBtcTxFromWallet(wallet, settings, msg);
+        const res = await broadcastAndRecordBtcTx(wallet, settings, base, built, { amountSats: msg.amountSats });
+        return {
+          ...res,
+          psbtHex: built.signedPsbtHex,
+          vbytes: built.vbytes || res.vbytes,
+          feeSats: built.feeSats ?? res.feeSats,
+        };
+      }
+
+      case 'LSS_UI_GET_L1_SWAP_QUOTE': {
+        if (wallet) await touchActivity();
+        const quote = await fetchLiveBtcSwapQuote({
+          network: settings.network,
+          amountSats: msg.amountSats,
+          targetId: msg.targetId,
+          destAddress: msg.destAddress,
+          slippageBps: msg.slippageBps,
+          fetchImpl: activeFetch,
+          nowFn,
+        });
+        return { ok: Boolean(quote.available), quote };
+      }
+
+      case 'LSS_UI_EXECUTE_L1_SWAP': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const quote = msg.quote;
+        if (!quote || typeof quote !== 'object') {
+          throw new Error('Missing swap quote payload');
+        }
+        if (isQuoteExpired(quote, Number(nowFn()))) {
+          throw new Error('ERR_SWAP_QUOTE_EXPIRED: Quote expired; fetch a fresh quote before confirming.');
+        }
+        const inboundAddress = String(quote.inboundAddress || '').trim();
+        const memo = String(quote.memo || '').trim();
+        const amountSats = Math.floor(Number(msg.amountSats || quote.amountSats || 0));
+        if (!inboundAddress || !memo || amountSats <= 546) {
+          throw new Error('Swap quote is missing required inboundAddress, OP_RETURN memo, or amount');
+        }
+        const feeRateSatVb = Number(
+          msg.feeRateSatVb || quote.fees?.recommendedGasRateSatVb || 5
+        );
+        const built = await buildBtcTxFromWallet(wallet, settings, {
+          toAddress: inboundAddress,
+          amountSats,
+          feeRateSatVb,
+          selectedUtxoIds: msg.selectedUtxoIds,
+          opReturnMemo: memo,
+        });
+        const res = await broadcastAndRecordBtcTx(wallet, settings, base, built, {
+          amountSats,
+          swapMeta: {
+            provider: quote.provider || 'THORChain',
+            targetId: quote.targetId,
+            outSymbol: quote.outSymbol,
+            expectedOutUnits: quote.expectedOutUnits,
+            inboundAddress,
+            memo,
+          },
+        });
+        return {
+          ...res,
+          inboundAddress,
+          memo,
+          targetId: quote.targetId,
+          outSymbol: quote.outSymbol,
+          expectedOutUnits: quote.expectedOutUnits,
+          psbtHex: built.signedPsbtHex,
+          vbytes: built.vbytes || res.vbytes,
+          feeSats: built.feeSats ?? res.feeSats,
+        };
+      }
+
+      case 'LSS_UI_SWEEP_TO_FRESH_SEGWIT': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const snap = await fetchChainSnapshot(settings, wallet);
+        const signableUtxos = (snap.btcL1Utxos || []).filter((u) => !u.spent && u.signable);
+        const exposedUtxos = signableUtxos.filter(
+          (u) => u.audit && (u.audit.riskLevel === 'CRITICAL' || u.audit.riskLevel === 'HIGH')
+        );
+        const toSweep = msg.includeAllSignable ? signableUtxos : exposedUtxos;
+        if (toSweep.length === 0) {
+          throw new Error(
+            'No exposed signable SegWit UTXOs found to sweep (external Taproot keys must be swept from their originating wallet)'
+          );
+        }
+        const totalIn = toSweep.reduce((s, u) => s + Number(u.valueSats || 0), 0);
+        const feeRate = Math.max(1, Number(msg.feeRateSatVb || snap.btcFees?.normalSatVb || 5));
+        const feeSats = Math.ceil(estimateSegwitTxVbytes(toSweep.length, 1) * feeRate);
+        const sendSats = totalIn - feeSats;
+        if (sendSats <= 546) {
+          throw new Error(`Sweep total (${totalIn} sats) too small to cover estimated fee (${feeSats} sats)`);
+        }
+
+        const dirtyAddrs = new Set(signableUtxos.filter((u) => u.addressReused).map((u) => u.address));
+        let freshIdx = Number(settings.btcIndex || 0) + 1;
+        let freshState = deriveWalletStateFromMnemonic(
+          wallet.mnemonic,
+          settings.network,
+          freshIdx,
+          settings.changeIndex || 0
+        );
+        while (dirtyAddrs.has(freshState.btcP2wpkhAddress) && freshIdx < Number(settings.btcIndex || 0) + 50) {
+          freshIdx += 1;
+          freshState = deriveWalletStateFromMnemonic(
+            wallet.mnemonic,
+            settings.network,
+            freshIdx,
+            settings.changeIndex || 0
+          );
+        }
+
+        const built = buildAndSignBtcTransaction({
+          utxos: toSweep,
+          toAddress: freshState.btcP2wpkhAddress,
+          amountSats: sendSats,
+          feeRateSatVb: feeRate,
+          changeAddress: freshState.btcChangeAddress,
+          keys: wallet.btcHdKeys,
+          selectedUtxoIds: toSweep.map((u) => u.utxoId),
+          network: settings.network,
+          bip361Phase: settings.bip361Phase,
+          bip360MainnetActive: settings.bip360MainnetActive,
+        });
+
+        const useDirectEsplora =
+          settings.btcBackendMode === 'ESPLORA_HTTP' ||
+          (isLiveBitcoinNetwork(settings.network) && settings.btcBackendMode !== 'BITCOIN_CORE_RPC');
+
+        const broadcastRes = useDirectEsplora
+          ? await broadcastRawTxEsplora({
+              network: settings.network,
+              esploraUrl: settings.esploraUrl,
+              rawTxHex: built.rawTxHex,
+              fetchImpl: activeFetch,
+            })
+          : await fetchJson(`${base}/api/btc-l1/broadcast`, {
+              method: 'POST',
+              body: {
+                rawTxHex: built.rawTxHex,
+                bip361Phase: settings.bip361Phase,
+                bip360MainnetActive: settings.bip360MainnetActive,
+              },
+            });
+
+        settings.btcIndex = freshIdx;
+        await saveSettings(settings);
+        await appendLocalTxRecord(settings.network, {
+          txid: broadcastRes.txid,
+          direction: 'OUT',
+          totalOutSats: sendSats,
+          feeSats: built.feeSats,
+          vbytes: built.vbytes,
+          confirmed: false,
+          blockHeight: null,
+          timestampMs: Number(nowFn()),
+          backend: broadcastRes.backend || settings.btcBackendMode,
+          explorerUrl: broadcastRes.explorerUrl || null,
+        });
+        await setSessionWallet(freshState);
+        await notifyChange();
+        return {
+          ok: true,
+          txid: broadcastRes.txid,
+          sweptCount: toSweep.length,
+          sweptSats: sendSats,
+          feeSats: built.feeSats,
+          destAddress: freshState.btcP2wpkhAddress,
+          explorerUrl: broadcastRes.explorerUrl || null,
+          backend: broadcastRes.backend || settings.btcBackendMode,
+        };
+      }
+
+      case 'LSS_UI_SUBMIT_MIGRATION': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const snap = await fetchChainSnapshot(settings, wallet);
+        const targetMode = msg.targetMode || 'P2MR_SIMNET';
+        const destAddress =
+          targetMode === 'BRIDGE_TO_PQ_CHAIN'
+            ? wallet.pqAddress
+            : targetMode === 'FRESH_P2WSH'
+              ? wallet.btcP2wshAddress
+              : wallet.p2mrAddress;
+        const plan = buildBip361MigrationPlan(snap.btcUtxos || [], {
+          targetMode,
+          destAddress,
+          network: settings.network,
+          phase: settings.bip361Phase,
+          bip360MainnetActive: settings.bip360MainnetActive,
+          onlyExposed: msg.onlyExposed !== false,
+        });
+        const out = await fetchJson(`${base}/api/pq-chain/bip360/submit-migration`, {
+          method: 'POST',
+          body: {
+            plan,
+            pqAddress: wallet.pqAddress,
+            pqPkHex: wallet.pqPkHex,
+            btcOwnerAddr: wallet.btcP2wpkhAddress,
+            p2mrLeaves: wallet.p2mrLeaves,
+            p2mrMerkleRootHex: wallet.p2mrMerkleRootHex,
+          },
+        });
+        await notifyChange();
+        return out;
+      }
+
+      case 'LSS_UI_GET_FEE_QUOTE':
+        return fetchJson(`${base}/api/pq-chain/bridge/quote`, { method: 'POST', body: msg.params || {} });
+
+      case 'LSS_UI_BRIDGE_DEPOSIT': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const out = await fetchJson(`${base}/api/pq-chain/bridge/route-wrap`, {
+          method: 'POST',
+          body: {
+            utxoId: msg.utxoId || null,
+            amountSats: Number(msg.amountSats || 10000000),
+            recipientPqAddress: wallet.pqAddress,
+            recipientPqPkHex: wallet.pqPkHex,
+            proveStark: Boolean(msg.proveStark),
+            route: msg.route || 'QUANTUM_CHAIN',
+            destChain: msg.destChain || 'QUANTUM_CHAIN',
+            destEvmAddress: msg.destEvmAddress || '',
+          },
+        });
+        await notifyChange();
+        return out;
+      }
+
+      case 'LSS_UI_SIGN_SEND_PQ_TX': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const draft = Object.assign({}, msg.txDraft || {});
+        if (
+          draft.txType === 'PQ_UNWRAP_TO_BTC' ||
+          (draft.txType === 'PQ_BRIDGE_SWAP' && String(draft.destChain || '').toUpperCase().startsWith('BITCOIN'))
+        ) {
+          enforceBip361SendPolicy(draft.destAddress, {
+            phase: settings.bip361Phase,
+            network: settings.network,
+            bip360MainnetActive: settings.bip360MainnetActive,
+          });
+        }
+        const snap = await fetchChainSnapshot(settings, wallet);
+        draft.nonce = Number(draft.nonce || ((snap.account && snap.account.nonce) || 0) + 1);
+        const { tx } = signPqTxLocally(wallet, draft);
+        const out = await fetchJson(`${base}/api/pq-chain/tx/submit`, {
+          method: 'POST',
+          body: {
+            tx,
+            bip361Phase: settings.bip361Phase,
+            bip360MainnetActive: settings.bip360MainnetActive,
+          },
+        });
+        await notifyChange();
+        return out;
+      }
+
+      case 'LSS_UI_EXPORT_MNEMONIC': {
+        if (!msg.password) throw new Error('Vault password is required to reveal your recovery phrase');
+        if (wallet) await touchActivity();
+        const vaultBlob = await getVaultBlob();
+        if (!vaultBlob) throw new Error('No wallet initialized');
+        const plain = await decryptVault(vaultBlob, msg.password);
+        if (msg.markBackedUp !== false) {
+          settings.seedBackedUp = true;
+          await saveSettings(settings);
+        }
+        return { mnemonic: plain.mnemonic, seedBackedUp: settings.seedBackedUp };
+      }
+
+      case 'LSS_UI_RESET_VAULT': {
+        await storage.setLocal(STORAGE_KEY_VAULT, null);
+        await storage.setLocal(LEGACY_STORAGE_KEY_VAULT, null);
+        await setSessionWallet(null);
+        settings.btcIndex = 0;
+        settings.changeIndex = 0;
+        settings.seedBackedUp = false;
+        await saveSettings(settings);
+        await storage.setLocal(LEGACY_STORAGE_KEY_SETTINGS, null);
+        await notifyChange();
+        return { reset: true };
+      }
+
+      default:
+        throw new Error(`Unknown UI message type '${msg.type}'`);
+    }
+  }
+
+  async function handleDappRpc({ origin, title, method, params = {} }) {
+    const settings = await getSettings();
+    const wallet = await ensureSessionLoaded();
+    const base = String(settings.rpcUrl || '').replace(/\/$/, '');
+
+    if (method === 'disconnect') {
+      if (settings.connectedOrigins[origin]) {
+        delete settings.connectedOrigins[origin];
+        await saveSettings(settings);
+      }
+      return { connected: false };
+    }
+    if (method === 'getAccounts') {
+      if (!wallet || (!embeddedFlag && !settings.connectedOrigins[origin])) return null;
+      return publicAccountView(wallet, settings);
+    }
+    if (method === 'getBip360Info') {
+      if (!wallet) return { locked: true };
+      return {
+        network: settings.network,
+        bip361Phase: settings.bip361Phase,
+        bip360MainnetActive: settings.bip360MainnetActive,
+        p2mrAddress: wallet.p2mrAddress,
+        p2mrMerkleRootHex: wallet.p2mrMerkleRootHex,
+        p2mrScriptPubKeyHex: wallet.p2mrScriptPubKeyHex,
+        p2mrLeaves: wallet.p2mrLeaves,
+      };
+    }
+    if (method === 'getFeeQuote') {
+      return fetchJson(`${base}/api/pq-chain/bridge/quote`, { method: 'POST', body: params });
+    }
+    if (method === 'connect') {
+      if (!wallet) {
+        if (embeddedFlag) {
+          throw new Error('Create or unlock your vault inside the Quantum Teleport Wallet plugin first');
+        }
+      } else if (embeddedFlag || settings.connectedOrigins[origin]) {
+        return publicAccountView(wallet, settings);
+      }
+      const approved = await requestApproval({
+        action: 'CONNECT_DAPP',
+        origin,
+        title,
+        summary: `Connect site ${origin} to view NIST FIPS 205 (pq1...) & Bitcoin HD/BIP-360 addresses`,
+        details: { origin, network: settings.network, bip361Phase: settings.bip361Phase },
+      });
+      if (!approved) throw new Error('Connection rejected by user');
+      const latestWallet = await ensureSessionLoaded();
+      const latestSettings = await getSettings();
+      latestSettings.connectedOrigins[origin] = { connectedAt: Date.now(), title };
+      await saveSettings(latestSettings);
+      return publicAccountView(latestWallet, latestSettings);
+    }
+
+    if (!wallet) throw new Error('Wallet is locked; open Quantum Teleport Wallet to unlock');
+    if (!embeddedFlag && !settings.connectedOrigins[origin]) throw new Error(`Site ${origin} is not connected`);
+
+    if (method === 'getBtcBalance') {
+      const snap = await fetchChainSnapshot(settings, wallet);
+      return snap.btcBalance;
+    }
+    if (method === 'getBtcUtxos') {
+      const snap = await fetchChainSnapshot(settings, wallet);
+      return snap.btcL1Utxos;
+    }
+    if (method === 'getNextFreshBtcAddress') {
+      return handleUiMessage({ type: 'LSS_UI_NEXT_BTC_ADDRESS' });
+    }
+    if (method === 'buildAndSignPsbt') {
+      enforceBip361SendPolicy(params.toAddress, {
+        phase: settings.bip361Phase,
+        network: settings.network,
+        bip360MainnetActive: settings.bip360MainnetActive,
+      });
+      const approved = await requestApproval({
+        action: 'SIGN_BTC_PSBT',
+        origin,
+        title,
+        summary: `Sign BIP-174 PSBT sending ${Number(params.amountSats || 0).toLocaleString()} sats -> ${params.toAddress}`,
+        details: params,
+      });
+      if (!approved) throw new Error('PSBT signing rejected');
+      return buildBtcTxFromWallet(await ensureSessionLoaded(), settings, params);
+    }
+    if (method === 'sendBitcoin') {
+      enforceBip361SendPolicy(params.toAddress, {
+        phase: settings.bip361Phase,
+        network: settings.network,
+        bip360MainnetActive: settings.bip360MainnetActive,
+      });
+      const approved = await requestApproval({
+        action: 'SEND_BITCOIN_L1',
+        origin,
+        title,
+        summary: `Send ${Number(params.amountSats || 0).toLocaleString()} sats BTC -> ${params.toAddress} (${params.feeRateSatVb || 5} sat/vB)`,
+        details: params,
+      });
+      if (!approved) throw new Error('Bitcoin send rejected');
+      return handleUiMessage({ type: 'LSS_UI_SEND_BTC_L1', ...params });
+    }
+    if (method === 'pushTx') {
+      const approved = await requestApproval({
+        action: 'PUSH_BTC_TX',
+        origin,
+        title,
+        summary: 'Broadcast signed Bitcoin transaction',
+        details: { rawTxHex: params.rawTxHex },
+      });
+      if (!approved) throw new Error('Broadcast rejected');
+      return handleUiMessage({ type: 'LSS_UI_SEND_BTC_L1', rawTxHex: params.rawTxHex });
+    }
+    if (method === 'signPqMessage') {
+      const approved = await requestApproval({
+        action: 'SIGN_PQ_MESSAGE',
+        origin,
+        title,
+        summary: 'Sign message with NIST FIPS 205 SLH-DSA-SHA2-128s',
+        details: { from: wallet.pqAddress, message: params.message || '' },
+      });
+      if (!approved) throw new Error('Message signing rejected');
+      return signPqMessageWithVault(await ensureSessionLoaded(), params.message || '');
+    }
+    if (method === 'signPqTransaction') {
+      const draft = Object.assign({}, params.txDraft || {});
+      if (!draft.nonce) {
+        const snap = await fetchChainSnapshot(settings, wallet);
+        draft.nonce = ((snap.account && snap.account.nonce) || 0) + 1;
+      }
+      if (
+        draft.txType === 'PQ_UNWRAP_TO_BTC' ||
+        (draft.txType === 'PQ_BRIDGE_SWAP' && String(draft.destChain || '').toUpperCase().startsWith('BITCOIN'))
+      ) {
+        enforceBip361SendPolicy(draft.destAddress, {
+          phase: settings.bip361Phase,
+          network: settings.network,
+          bip360MainnetActive: settings.bip360MainnetActive,
+        });
+      }
+      const approved = await requestApproval({
+        action: 'SIGN_PQ_TRANSACTION',
+        origin,
+        title,
+        summary: `${draft.txType || 'PQ_TRANSFER'}: ${draft.amountUnits || 0} ${draft.assetSymbol || 'pqBTC'}`,
+        details: draft,
+      });
+      if (!approved) throw new Error('Transaction rejected by user');
+      return signPqTxLocally(await ensureSessionLoaded(), draft);
+    }
+    if (method === 'requestBip361Migration') {
+      const snap = await fetchChainSnapshot(settings, wallet);
+      const targetMode = params.targetMode || 'P2MR_SIMNET';
+      const destAddress =
+        targetMode === 'BRIDGE_TO_PQ_CHAIN'
+          ? wallet.pqAddress
+          : targetMode === 'FRESH_P2WSH'
+            ? wallet.btcP2wshAddress
+            : wallet.p2mrAddress;
+      const plan = buildBip361MigrationPlan(snap.btcUtxos || [], {
+        targetMode,
+        destAddress,
+        network: settings.network,
+        phase: settings.bip361Phase,
+        bip360MainnetActive: settings.bip360MainnetActive,
+        onlyExposed: params.onlyExposed !== false,
+      });
+      const approved = await requestApproval({
+        action: 'BIP361_MIGRATION',
+        origin,
+        title,
+        summary: `Sweep ${plan.inputCount} exposed UTXOs (${plan.totalInputSats} sats) -> ${targetMode}`,
+        details: plan,
+      });
+      if (!approved) throw new Error('BIP 361 migration rejected');
+      return handleUiMessage({ type: 'LSS_UI_SUBMIT_MIGRATION', ...params });
+    }
+    if (method === 'requestBridgeDeposit') {
+      const amountSats = Number(params.amountSats || 10000000);
+      const route = String(params.route || 'QUANTUM_CHAIN').toUpperCase();
+      const approved = await requestApproval({
+        action: 'BRIDGE_BTC_TO_PQ',
+        origin,
+        title,
+        summary: `Bridge ${amountSats.toLocaleString()} sats BTC via ${route}`,
+        details: params,
+      });
+      if (!approved) throw new Error('Bridge deposit rejected');
+      return handleUiMessage({ type: 'LSS_UI_BRIDGE_DEPOSIT', ...params });
+    }
+    if (method === 'requestQuantumSwap') {
+      const inAsset = String(params.inAsset || 'pqBTC');
+      const outAsset = String(params.outAsset || 'tAAPL');
+      const amountUnits = Number(params.amountUnits || 0);
+      const destChain = String(params.destChain || 'QUANTUM_CHAIN').toUpperCase();
+      const destAddress = String(params.destAddress || '').trim();
+      if (destChain.startsWith('BITCOIN')) {
+        enforceBip361SendPolicy(destAddress, {
+          phase: settings.bip361Phase,
+          network: settings.network,
+          bip360MainnetActive: settings.bip360MainnetActive,
+        });
+      }
+      const quote = await fetchJson(`${base}/api/pq-chain/bridge/quote`, {
+        method: 'POST',
+        body: { operation: 'SWAP', inAsset, outAsset, amountUnits },
+      });
+      const approved = await requestApproval({
+        action: 'QUANTUM_BRIDGE_SWAP',
+        origin,
+        title,
+        summary: `Swap ${amountUnits.toLocaleString()} ${inAsset} -> ~${Number(quote.estimatedOutUnits).toLocaleString()} ${outAsset} (${quote.quantumBps} bps)`,
+        details: { ...params, quote },
+      });
+      if (!approved) throw new Error('Quantum swap rejected');
+      return handleUiMessage({
+        type: 'LSS_UI_SIGN_SEND_PQ_TX',
+        txDraft: {
+          txType: 'PQ_BRIDGE_SWAP',
+          assetSymbol: inAsset,
+          amountUnits,
+          toAddress: destChain === 'QUANTUM_CHAIN' ? (destAddress || wallet.pqAddress) : '',
+          destChain,
+          destAddress: destChain === 'QUANTUM_CHAIN' ? '' : destAddress,
+          memo: `SWAP_OUT:${outAsset}|quantum-15bps`,
+        },
+      });
+    }
+
+    throw new Error(`Unsupported window.quantumTeleportWallet method '${method}'`);
+  }
+
+  return {
+    getSettings,
+    ensureSessionLoaded,
+    hasVaultStored,
+    publicAccountView,
+    handleUiMessage,
+    handleDappRpc,
+  };
+}
