@@ -215,14 +215,18 @@ function main() {
 
   execFileSync('/usr/bin/zip', ['-q', '-r', '-X', zipPath, bundleName], { cwd: outDir });
   const zipSha = sha256File(zipPath);
-  const manifestSha = sha256File(path.join(stageDir, 'manifest.json'));
+
+  const stagedRels = files
+    .map((f) => f.rel)
+    .filter((rel) => !(production && rel === 'src/embed_bridge.js'))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const sumLines = [
+    `${zipSha}  ${bundleName}.zip`,
+    ...stagedRels.map((rel) => `${sha256File(path.join(stageDir, rel))}  ${bundleName}/${rel}`),
+  ];
 
   const sumsPath = path.join(outDir, 'SHA256SUMS.txt');
-  fs.writeFileSync(
-    sumsPath,
-    `${zipSha}  ${bundleName}.zip\n${manifestSha}  ${bundleName}/manifest.json\n`,
-    'utf8'
-  );
+  fs.writeFileSync(sumsPath, sumLines.join('\n') + '\n', 'utf8');
 
   const checklistPath = path.join(outDir, 'CHROME_WEB_STORE_CHECKLIST.md');
   const checklist = [
