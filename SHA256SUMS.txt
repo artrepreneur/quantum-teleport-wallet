@@ -1,2 +1,2 @@
-b4049fd02e8eb08530ac6605f208114ce84157a203c1f58524fa207a45d28937  quantum-teleport-wallet-v0.1.0-production.zip
-ae10cf298528162fc726a2d1832ce5f99382fb678bc22c314fa11a4456af9aa1  quantum-teleport-wallet-v0.1.0-production/manifest.json
+e05f1317aa46d93c1afb0d767aef1016d4e42876b72ce03d55ac4825248072fb  quantum-teleport-wallet-v0.1.0-production.zip
+94cda5b703277eb0230a9ca669292cd48e1d82197c68f72069e00cee5c761592  quantum-teleport-wallet-v0.1.0-production/manifest.json

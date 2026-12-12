@@ -62,6 +62,16 @@ function validateManifestAndSources() {
   if (!manifest.name || !manifest.version) {
     throw new Error('Manifest must specify non-empty name and version');
   }
+  if (manifest.name.length > 45) {
+    throw new Error(`Manifest name exceeds Chrome Web Store limit (${manifest.name.length} > 45)`);
+  }
+  if (manifest.short_name && manifest.short_name.length > 12) {
+    throw new Error(`Manifest short_name exceeds Chrome Web Store limit (${manifest.short_name.length} > 12)`);
+  }
+  if (!manifest.description || manifest.description.length > 132) {
+    const len = manifest.description ? manifest.description.length : 0;
+    throw new Error(`Manifest description must be 1-132 chars for Chrome Web Store (got ${len})`);
+  }
 
   const csp = manifest.content_security_policy && manifest.content_security_policy.extension_pages;
   if (!csp || !csp.includes("script-src 'self'")) {
