@@ -1,5 +1,6 @@
 # Quantum Teleport Wallet (Chrome MV3 Extension)
 
+**Chrome Web Store:** [Add Quantum Teleport Wallet to Chrome](https://chromewebstore.google.com/detail/quantum-teleport-wallet/ngbiimmchaafpanmfdgeimoohhhmkcbo)  
 **Website:** [https://teleporter.finance/](https://teleporter.finance/)  
 **Documentation:** [https://teleporter.finance/docs/](https://teleporter.finance/docs/)  
 **Privacy Policy:** [https://teleporter.finance/site/privacy.html](https://teleporter.finance/site/privacy.html)  
@@ -20,16 +21,18 @@ Self-custodial, 100% client-side Chrome MV3 Bitcoin wallet supporting **BIP-84 N
 
 ---
 
-## Reproducible Chrome Web Store Build Verification
+## Reproducible Release & Bundle Verification
 
-Requires Node.js (`>= 18`) and `zip`:
+Download `quantum-teleport-wallet-v0.1.0-production.zip` and `SHA256SUMS.txt` from the [GitHub `v0.1.0` Release](https://github.com/artrepreneur/quantum-teleport-wallet/releases/tag/v0.1.0), or build locally with Node.js (`>= 18`) and `zip`:
 
 ```bash
 node scripts/package-extension.mjs --production --out dist
-sha256sum dist/quantum-teleport-wallet-v0.1.0-production.zip
+cd dist
+shasum -a 256 -c SHA256SUMS.txt   # macOS
+sha256sum -c SHA256SUMS.txt      # Linux
 ```
 
-Compare the output SHA-256 digest against [`SHA256SUMS.txt`](./SHA256SUMS.txt) and the published Chrome Web Store package.
+Compare every digest in `SHA256SUMS.txt` against [`SHA256SUMS.txt`](./SHA256SUMS.txt) and the published Chrome Web Store package.
 
 ## Load Unpacked Locally (Developer Mode)
 
