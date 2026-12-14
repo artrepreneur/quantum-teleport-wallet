@@ -260,6 +260,15 @@ function updateBtcSendPolicyBadge() {
 
 function renderReceiveView() {
   if (!cachedAccount) return;
+  const isLiveNet = isLiveEsploraNetwork(cachedSettings?.network) || cachedSettings?.btcBackendMode === 'ESPLORA_HTTP';
+  const isMainnetLockedP2mr = cachedSettings?.network === 'mainnet' && !cachedSettings?.bip360MainnetActive;
+  const p2mrTabBtn = document.querySelector('#receive-mode-tabs [data-recv-type="p2mr"]');
+  if (p2mrTabBtn) {
+    p2mrTabBtn.classList.toggle('hidden', isMainnetLockedP2mr && !cachedSettings?.developerMode);
+  }
+  if (isMainnetLockedP2mr && activeReceiveType === 'p2mr' && !cachedSettings?.developerMode) {
+    activeReceiveType = 'btc';
+  }
   for (const btn of document.querySelectorAll('#receive-mode-tabs .tab-mini-btn')) {
     btn.classList.toggle('active', btn.dataset.recvType === activeReceiveType);
   }
@@ -270,32 +279,38 @@ function renderReceiveView() {
   const addrEl = document.getElementById('receive-addr-val');
   const pathEl = document.getElementById('receive-path-note');
   const freshBtn = document.getElementById('receive-fresh-btn');
+  const copyBtn = document.getElementById('receive-copy-btn');
   const faucetBtn = document.getElementById('receive-faucet-btn');
   const qrBox = document.getElementById('receive-qr-box');
 
-  const isLiveNet = isLiveEsploraNetwork(cachedSettings?.network) || cachedSettings?.btcBackendMode === 'ESPLORA_HTTP';
+  const pqOffline = Boolean(cachedSnapshot && cachedSnapshot.pqChainOnline === false);
   let address = cachedAccount.btcSegwitAddress;
   let qrPayload = `bitcoin:${address}`;
   if (activeReceiveType === 'pq') {
     address = cachedAccount.pqAddress;
     qrPayload = address;
-    pill.textContent = 'PQ Chain';
-    sub.textContent = 'Receive pqBTC, tAAPL, or tNVDA on the NIST FIPS 205 Quantum Chain.';
+    pill.textContent = pqOffline ? 'FIPS 205 ID' : 'PQ Chain';
+    sub.textContent = pqOffline
+      ? 'Locally derived NIST FIPS 205 (SLH-DSA-SHA2-128s) identity. On-chain pqBTC transfers open in Phase 2 Public Testnet.'
+      : 'Receive pqBTC, tAAPL, or tNVDA on the NIST FIPS 205 Quantum Chain.';
     warn.classList.add('hidden');
     if (testnet4Note) testnet4Note.classList.add('hidden');
     freshBtn.classList.add('hidden');
+    if (copyBtn) copyBtn.disabled = false;
     pathEl.textContent = 'SLH-DSA-SHA2-128s Bech32m';
   } else if (activeReceiveType === 'p2mr') {
     address = cachedAccount.btcP2mrAddress;
     qrPayload = `bitcoin:${address}`;
-    pill.textContent = 'BIP 360';
-    sub.textContent = isLiveNet
-      ? 'Experimental witness v2 address (test environment only; not for mainnet funds).'
-      : 'Quantum-ready witness v2 address (no Taproot key-path; Simnet / Regtest active).';
-    const lockWarn = cachedSettings?.network === 'mainnet' && !cachedSettings?.bip360MainnetActive;
-    warn.classList.toggle('hidden', !lockWarn);
+    pill.textContent = isMainnetLockedP2mr ? 'Locked on Mainnet' : 'BIP 360';
+    sub.textContent = isMainnetLockedP2mr
+      ? 'BIP-360 (bc1z) is NOT activated on Bitcoin Mainnet. QR and copy are locked to protect your funds.'
+      : isLiveNet
+        ? 'Experimental witness v2 address (test environment only; not for mainnet funds).'
+        : 'Quantum-ready witness v2 address (no Taproot key-path; Simnet / Regtest active).';
+    warn.classList.toggle('hidden', !isMainnetLockedP2mr);
     if (testnet4Note) testnet4Note.classList.add('hidden');
     freshBtn.classList.add('hidden');
+    if (copyBtn) copyBtn.disabled = isMainnetLockedP2mr;
     pathEl.textContent = 'BIP-360 P2MR Merkle Root';
   } else {
     pill.textContent = isLiveNet ? `${formatNetworkStatusName(cachedSettings?.network)} BTC` : 'SegWit L1';
@@ -305,15 +320,40 @@ function renderReceiveView() {
       testnet4Note.classList.toggle('hidden', String(cachedSettings?.network || '').toLowerCase() !== 'testnet4');
     }
     freshBtn.classList.remove('hidden');
+    if (copyBtn) copyBtn.disabled = false;
     pathEl.textContent = cachedAccount.btcPath || "m/84'/1'/0'/0/0";
   }
 
   addrEl.textContent = address || '--';
-  renderQrInto(qrBox, qrPayload);
+  if (activeReceiveType === 'p2mr' && isMainnetLockedP2mr) {
+    qrBox.replaceChildren();
+    const lockNote = document.createElement('div');
+    lockNote.className = 'muted';
+    lockNote.style.padding = '16px';
+    lockNote.style.textAlign = 'center';
+    lockNote.textContent = 'Mainnet bc1z QR disabled until Bitcoin consensus activates BIP-360.';
+    qrBox.appendChild(lockNote);
+  } else {
+    renderQrInto(qrBox, qrPayload);
+  }
 
   if (faucetBtn) {
     faucetBtn.classList.toggle('hidden', isLiveNet);
   }
+}
+
+function renderBuyView() {
+  if (!cachedAccount) return;
+  const net = String(cachedSettings?.network || 'mainnet');
+  const pill = document.getElementById('buy-net-pill');
+  const warn = document.getElementById('buy-non-mainnet-warn');
+  const addrEl = document.getElementById('buy-btc-addr');
+  if (pill) {
+    pill.textContent = `${formatNetworkStatusName(net)} BTC`;
+    pill.className = net === 'mainnet' ? 'pill pill-ok' : 'pill pill-warn';
+  }
+  if (warn) warn.classList.toggle('hidden', net === 'mainnet');
+  if (addrEl) addrEl.textContent = cachedAccount.btcSegwitAddress || '--';
 }
 
 function getFriendlyExposureBadge(audit) {
@@ -386,7 +426,19 @@ function renderMainState(state) {
   }
 
   document.getElementById('asset-btc-addr-short').textContent = `SegWit \u2022 ${shortAddr(account.btcSegwitAddress, 8, 6)}`;
-  document.getElementById('asset-pq-addr-short').textContent = `Quantum \u2022 ${shortAddr(account.pqAddress, 8, 6)}`;
+
+  const pqOfflineNow = Boolean(chainSnapshot && chainSnapshot.pqChainOnline === false);
+  const isLiveNet = isLiveEsploraNetwork(settings.network) || settings.btcBackendMode === 'ESPLORA_HTTP';
+  const hideSimAssets = isLiveNet && pqOfflineNow;
+  const taaplRow = document.getElementById('asset-row-taapl');
+  const tnvdaRow = document.getElementById('asset-row-tnvda');
+  if (taaplRow) taaplRow.classList.toggle('hidden', hideSimAssets);
+  if (tnvdaRow) tnvdaRow.classList.toggle('hidden', hideSimAssets);
+  const pqTag = document.getElementById('asset-pq-tag');
+  if (pqTag) pqTag.textContent = pqOfflineNow ? 'Pre-Launch' : 'PQ Chain';
+  document.getElementById('asset-pq-addr-short').textContent = pqOfflineNow
+    ? `FIPS 205 ID (Phase 2) \u2022 ${shortAddr(account.pqAddress, 8, 6)}`
+    : `Quantum \u2022 ${shortAddr(account.pqAddress, 8, 6)}`;
 
   document.getElementById('btc-hd-path-label').textContent = `BTC SegWit v0 (${account.btcPath || "m/84'/1'/0'/0/0"})`;
   document.getElementById('addr-p2wpkh').textContent = account.btcSegwitAddress;
@@ -474,11 +526,17 @@ function renderMainState(state) {
     `Leaves (parity=1): ${account.p2mrLeaves.map((l) => `${l.label} (cb=0x${((l.leafVersion & 0xfe) | 0x01).toString(16)})`).join(' | ')}`;
 
   renderReceiveView();
+  renderBuyView();
 
   const pqOffline = Boolean(chainSnapshot && chainSnapshot.pqChainOnline === false);
   const bridgeOfflineNote = document.getElementById('bridge-pq-offline-note');
   if (bridgeOfflineNote) {
     bridgeOfflineNote.classList.toggle('hidden', !pqOffline);
+  }
+  const pqSendBtn = document.getElementById('pq-send-submit-btn');
+  if (pqSendBtn) {
+    pqSendBtn.disabled = pqOffline;
+    pqSendBtn.textContent = pqOffline ? 'Quantum Chain Opens in Phase 2 Testnet' : 'Send on Quantum Chain';
   }
   const depBtn = document.getElementById('bridge-deposit-submit-btn');
   if (depBtn) {
@@ -1014,6 +1072,10 @@ function wireEvents() {
     activeReceiveType = 'btc';
     switchTab('receive');
   });
+  document.getElementById('home-buy-btn').addEventListener('click', () => {
+    renderBuyView();
+    switchTab('buy');
+  });
   document.getElementById('home-send-btn').addEventListener('click', () => switchTab('btc-send'));
   document.getElementById('home-bridge-btn').addEventListener('click', () => switchTab('bridge'));
   document.getElementById('home-shield-btn').addEventListener('click', () => switchTab('bip360'));
@@ -1027,6 +1089,25 @@ function wireEvents() {
     switchTab('receive');
   });
   document.getElementById('receive-back-btn').addEventListener('click', () => switchTab('assets'));
+  document.getElementById('buy-back-btn').addEventListener('click', () => switchTab('assets'));
+  document.getElementById('buy-copy-addr-btn').addEventListener('click', async () => {
+    if (!cachedAccount?.btcSegwitAddress) return;
+    await navigator.clipboard.writeText(cachedAccount.btcSegwitAddress);
+    showBanner('Copied your Bitcoin SegWit address');
+  });
+  for (const buyBtn of document.querySelectorAll('[data-buy-provider]')) {
+    buyBtn.addEventListener('click', async () => {
+      const provider = buyBtn.dataset.buyProvider || 'Provider';
+      const url = buyBtn.dataset.buyUrl || '';
+      if (cachedAccount?.btcSegwitAddress && navigator.clipboard) {
+        try {
+          await navigator.clipboard.writeText(cachedAccount.btcSegwitAddress);
+        } catch (_) {}
+      }
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+      showBanner(`Copied BTC SegWit address & opened ${provider}.`);
+    });
+  }
   document.getElementById('settings-back-btn').addEventListener('click', () => switchTab('assets'));
 
   // Receive View Actions

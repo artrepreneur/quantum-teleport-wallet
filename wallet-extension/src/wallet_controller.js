@@ -85,17 +85,19 @@ export function createWalletController({
       STORAGE_KEY_SETTINGS,
       LEGACY_STORAGE_KEY_SETTINGS
     );
+    const resolvedRpc = typeof defaultRpcUrl === 'function' ? defaultRpcUrl() : defaultRpcUrl;
+    const isLocalRpc = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(String(resolvedRpc || ''));
     return Object.assign(
       {
-        rpcUrl: typeof defaultRpcUrl === 'function' ? defaultRpcUrl() : defaultRpcUrl,
-        network: 'bip360-simnet',
+        rpcUrl: resolvedRpc,
+        network: isLocalRpc ? 'bip360-simnet' : 'mainnet',
         bip361Phase: 'PHASE_A',
         bip360MainnetActive: false,
         connectedOrigins: {},
         btcIndex: 0,
         changeIndex: 0,
-        btcBackendMode: 'SIMNET_LOCAL',
-        esploraUrl: 'https://mempool.space/testnet4/api',
+        btcBackendMode: isLocalRpc ? 'SIMNET_LOCAL' : 'ESPLORA_HTTP',
+        esploraUrl: isLocalRpc ? 'https://mempool.space/testnet4/api' : 'https://mempool.space/api',
         autoLockMinutes: 15,
         developerMode: false,
         seedBackedUp: false,

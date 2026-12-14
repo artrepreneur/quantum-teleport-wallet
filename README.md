@@ -23,7 +23,7 @@ Self-custodial, 100% client-side Chrome MV3 Bitcoin wallet supporting **BIP-84 N
 
 ## Reproducible Release & Bundle Verification
 
-Download `quantum-teleport-wallet-v0.1.0-production.zip` and `SHA256SUMS.txt` from the [GitHub `v0.1.0` Release](https://github.com/artrepreneur/quantum-teleport-wallet/releases/tag/v0.1.0), or build locally with Node.js (`>= 18`) and `zip`:
+Download `quantum-teleport-wallet-v0.1.2-production.zip` and `SHA256SUMS.txt` from the [GitHub `v0.1.2` Release](https://github.com/artrepreneur/quantum-teleport-wallet/releases/tag/v0.1.2), or build locally with Node.js (`>= 18`) and `zip`:
 
 ```bash
 node scripts/package-extension.mjs --production --out dist

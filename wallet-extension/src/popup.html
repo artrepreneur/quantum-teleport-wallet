@@ -163,6 +163,12 @@
                   </span>
                   <span>Receive</span>
                 </button>
+                <button type="button" class="dock-btn" id="home-buy-btn">
+                  <span class="dock-ico" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+                  </span>
+                  <span>Buy</span>
+                </button>
                 <button type="button" class="dock-btn" id="home-send-btn">
                   <span class="dock-ico" aria-hidden="true">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M6 5h13v13"/></svg>
@@ -247,7 +253,7 @@
                 <div class="token-left">
                   <span class="token-icon token-pq">Q</span>
                   <div class="token-meta">
-                    <div class="token-name">Quantum BTC <span class="token-tag tag-pq">PQ Chain</span></div>
+                    <div class="token-name">Quantum BTC <span class="token-tag tag-pq" id="asset-pq-tag">PQ Chain</span></div>
                     <div class="token-sub" id="asset-pq-addr-short">SLH-DSA Protected &bull; --</div>
                   </div>
                 </div>
@@ -257,7 +263,7 @@
                 </div>
               </button>
 
-              <div class="token-row static-row">
+              <div class="token-row static-row" id="asset-row-taapl">
                 <div class="token-left">
                   <span class="token-icon token-eq">A</span>
                   <div class="token-meta">
@@ -271,7 +277,7 @@
                 </div>
               </div>
 
-              <div class="token-row static-row">
+              <div class="token-row static-row" id="asset-row-tnvda">
                 <div class="token-left">
                   <span class="token-icon token-nv">N</span>
                   <div class="token-meta">
@@ -364,6 +370,39 @@
             <button type="button" class="btn btn-secondary btn-sm" id="receive-faucet-btn" style="width:100%; margin-top:8px;">
               Fund Test Hot Wallet (Simnet Faucet)
             </button>
+          </div>
+        </div>
+
+        <!-- TAB 2B: BUY BITCOIN (SELF-CUSTODIAL FIAT ON-RAMPS) -->
+        <div class="tab-page" id="page-buy">
+          <div class="card">
+            <div class="card-title-row">
+              <button type="button" class="btn-copy" id="buy-back-btn">&larr; Assets</button>
+              <span class="card-title-center">Buy Bitcoin (BTC)</span>
+              <span class="pill pill-net" id="buy-net-pill">Mainnet BTC</span>
+            </div>
+
+            <div class="callout-warn hidden" id="buy-non-mainnet-warn" style="margin-bottom:10px;">
+              Switch to <strong>Bitcoin Mainnet</strong> in Settings to receive purchased BTC to a real SegWit address.
+            </div>
+
+            <div class="receive-addr-box" style="margin-bottom:10px;">
+              <div class="addr-label">Your Self-Custodial SegWit Deposit Address</div>
+              <div class="addr-val mono" id="buy-btc-addr" style="margin:4px 0 8px;">--</div>
+              <button type="button" class="btn btn-primary btn-sm" id="buy-copy-addr-btn">Copy SegWit Address</button>
+            </div>
+
+            <div class="eyebrow" style="margin-bottom:6px;">Select Fiat On-Ramp (Copies Address &amp; Opens Provider)</div>
+            <div class="row-2" style="gap:8px;">
+              <button type="button" class="btn btn-secondary btn-sm" data-buy-provider="Coinbase" data-buy-url="https://www.coinbase.com/buy-bitcoin">Coinbase &#8599;</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-buy-provider="MoonPay" data-buy-url="https://www.moonpay.com/buy/btc">MoonPay &#8599;</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-buy-provider="Strike" data-buy-url="https://strike.me/buy-bitcoin/">Strike &#8599;</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-buy-provider="Kraken" data-buy-url="https://www.kraken.com/learn/buy-bitcoin-btc">Kraken &#8599;</button>
+            </div>
+
+            <div class="callout-mini" style="margin-top:10px;">
+              Purchases are processed directly by your chosen provider and delivered straight to your local SegWit address. Zero payment data or custody touches Quantum Teleport.
+            </div>
           </div>
         </div>
 
@@ -486,7 +525,7 @@
                 <div class="callout-mini">
                   Signed locally using NIST FIPS 205 (SLH-DSA-SHA2-128s) on the Quantum Chain.
                 </div>
-                <button type="submit" class="btn btn-primary">Send on Quantum Chain</button>
+                <button type="submit" class="btn btn-primary" id="pq-send-submit-btn">Send on Quantum Chain</button>
               </form>
             </div>
           </div>

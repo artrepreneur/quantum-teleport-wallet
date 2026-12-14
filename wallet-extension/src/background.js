@@ -4,6 +4,17 @@ import { createWalletController } from './wallet_controller.js';
 
 const pendingApprovals = new Map();
 
+function enableSidePanelOnActionClick() {
+  if (chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === 'function') {
+    chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  }
+}
+
+enableSidePanelOnActionClick();
+if (chrome.runtime && chrome.runtime.onInstalled) {
+  chrome.runtime.onInstalled.addListener(() => enableSidePanelOnActionClick());
+}
+
 function storageGet(area, key) {
   return new Promise((resolve) => {
     if (!area) return resolve(undefined);

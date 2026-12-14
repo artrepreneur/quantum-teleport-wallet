@@ -90,6 +90,7 @@ function validateManifestAndSources() {
   const requiredPaths = [];
   for (const p of Object.values(manifest.icons || {})) requiredPaths.push(p);
   if (manifest.action && manifest.action.default_popup) requiredPaths.push(manifest.action.default_popup);
+  if (manifest.side_panel && manifest.side_panel.default_path) requiredPaths.push(manifest.side_panel.default_path);
   if (manifest.action && manifest.action.default_icon) {
     for (const p of Object.values(manifest.action.default_icon)) requiredPaths.push(p);
   }
