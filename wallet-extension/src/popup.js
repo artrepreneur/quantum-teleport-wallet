@@ -52,6 +52,7 @@ let pendingCreateMnemonic = '';
 let activeReceiveType = 'btc';
 let activeSendRail = 'btc';
 let activeSwapRail = 'pq';
+let userPickedBridgeMode = false;
 let cachedL1SwapQuote = null;
 let l1SwapExpiryTimer = null;
 let btcAmountUnit = 'btc';
@@ -372,6 +373,17 @@ function renderMainState(state) {
     backupPill.textContent = settings.seedBackedUp ? 'Backed Up' : 'Not Verified';
     backupPill.className = settings.seedBackedUp ? 'pill pill-ok' : 'pill pill-warn';
   }
+  const kdfPill = document.getElementById('settings-kdf-pill');
+  if (kdfPill) {
+    const iters = Number(state.vaultKdfIterations || 600000);
+    if (state.vaultNeedsUpgrade) {
+      kdfPill.textContent = `Legacy ${Math.round(iters / 1000)}k \u2014 Upgrade`;
+      kdfPill.className = 'pill pill-warn';
+    } else {
+      kdfPill.textContent = `PBKDF2 ${Math.round(iters / 1000)}k`;
+      kdfPill.className = 'pill pill-ok';
+    }
+  }
 
   document.getElementById('asset-btc-addr-short').textContent = `SegWit \u2022 ${shortAddr(account.btcSegwitAddress, 8, 6)}`;
   document.getElementById('asset-pq-addr-short').textContent = `Quantum \u2022 ${shortAddr(account.pqAddress, 8, 6)}`;
@@ -463,9 +475,29 @@ function renderMainState(state) {
 
   renderReceiveView();
 
+  const pqOffline = Boolean(chainSnapshot && chainSnapshot.pqChainOnline === false);
   const bridgeOfflineNote = document.getElementById('bridge-pq-offline-note');
   if (bridgeOfflineNote) {
-    bridgeOfflineNote.classList.toggle('hidden', !chainSnapshot || chainSnapshot.pqChainOnline !== false);
+    bridgeOfflineNote.classList.toggle('hidden', !pqOffline);
+  }
+  const depBtn = document.getElementById('bridge-deposit-submit-btn');
+  if (depBtn) {
+    depBtn.disabled = pqOffline;
+    depBtn.textContent = pqOffline ? 'Wrap Opens in Phase 2 Testnet' : 'Wrap BTC to Quantum Chain';
+  }
+  const pqSwapBtn = document.getElementById('bridge-swap-submit-btn');
+  if (pqSwapBtn) {
+    pqSwapBtn.disabled = pqOffline;
+    pqSwapBtn.textContent = pqOffline ? 'PQ Swap Opens in Phase 2 Testnet' : 'Swap Assets';
+  }
+  const unwrapBtn = document.getElementById('bridge-unwrap-submit-btn');
+  if (unwrapBtn) {
+    unwrapBtn.disabled = pqOffline;
+    unwrapBtn.textContent = pqOffline ? 'Unwrap Opens in Phase 2 Testnet' : 'Unwrap to Bitcoin';
+  }
+  if (pqOffline && isLiveNet && !userPickedBridgeMode) {
+    setBridgeMode('swap');
+    setSwapRail('l1');
   }
   const sweepPqBtn = document.getElementById('sweep-pqchain-btn');
   if (sweepPqBtn) {
@@ -1212,14 +1244,20 @@ function wireEvents() {
     }
   });
 
+function setBridgeMode(mode) {
+  for (const b of document.querySelectorAll('#bridge-mode-tabs .tab-mini-btn')) {
+    b.classList.toggle('active', b.dataset.bridgeMode === mode);
+  }
+  document.getElementById('bridge-panel-wrap').classList.toggle('hidden', mode !== 'wrap');
+  document.getElementById('bridge-panel-swap').classList.toggle('hidden', mode !== 'swap');
+  document.getElementById('bridge-panel-unwrap').classList.toggle('hidden', mode !== 'unwrap');
+}
+
   // Bridge Mode Tabs (Wrap / Swap / Unwrap)
   for (const bbtn of document.querySelectorAll('#bridge-mode-tabs .tab-mini-btn')) {
     bbtn.addEventListener('click', () => {
-      const mode = bbtn.dataset.bridgeMode;
-      for (const b of document.querySelectorAll('#bridge-mode-tabs .tab-mini-btn')) b.classList.toggle('active', b === bbtn);
-      document.getElementById('bridge-panel-wrap').classList.toggle('hidden', mode !== 'wrap');
-      document.getElementById('bridge-panel-swap').classList.toggle('hidden', mode !== 'swap');
-      document.getElementById('bridge-panel-unwrap').classList.toggle('hidden', mode !== 'unwrap');
+      userPickedBridgeMode = true;
+      setBridgeMode(bbtn.dataset.bridgeMode);
     });
   }
 
@@ -1480,6 +1518,26 @@ function wireEvents() {
   });
 
   // Settings: Reveal 12-word phrase (password-gated), Reset Vault, RPC config
+  document.getElementById('change-pw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const currentPassword = document.getElementById('change-pw-current').value;
+      const newPassword = document.getElementById('change-pw-new').value;
+      const confirmPassword = document.getElementById('change-pw-confirm').value;
+      if (newPassword !== confirmPassword) {
+        throw new Error('New vault passwords do not match');
+      }
+      await bgCall('LSS_UI_CHANGE_PASSWORD', { currentPassword, newPassword });
+      document.getElementById('change-pw-current').value = '';
+      document.getElementById('change-pw-new').value = '';
+      document.getElementById('change-pw-confirm').value = '';
+      showBanner('Vault password updated & encrypted with PBKDF2-SHA256 (600,000 iterations).');
+      await refreshUI();
+    } catch (err) {
+      showBanner(err.message || 'Password update failed', true);
+    }
+  });
+
   document.getElementById('reveal-seed-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {

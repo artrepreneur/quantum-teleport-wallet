@@ -527,10 +527,15 @@ export function createWalletController({
     switch (msg.type) {
       case 'LSS_UI_GET_STATE': {
         const hasVault = await hasVaultStored();
+        const vaultBlob = hasVault ? await getVaultBlob() : null;
+        const vaultKdfIterations = vaultBlob ? resolveVaultIterations(vaultBlob) : VAULT_PBKDF2_ITERATIONS;
+        const vaultNeedsUpgrade = Boolean(vaultBlob && vaultKdfIterations < VAULT_PBKDF2_ITERATIONS);
         const chainSnapshot = wallet ? await fetchChainSnapshot(settings, wallet) : null;
         return {
           hasVault,
           unlocked: Boolean(wallet),
+          vaultKdfIterations,
+          vaultNeedsUpgrade,
           account: publicAccountView(wallet, settings),
           settings,
           chainSnapshot,
@@ -574,6 +579,26 @@ export function createWalletController({
         await setSessionWallet(derived);
         await notifyChange();
         return { account: publicAccountView(derived, settings) };
+      }
+
+      case 'LSS_UI_CHANGE_PASSWORD': {
+        const vaultBlob = await getVaultBlob();
+        if (!vaultBlob) throw new Error('No wallet initialized');
+        const plain = await decryptVault(vaultBlob, msg.currentPassword);
+        const newPassword = String(msg.newPassword || '');
+        if (newPassword.length < VAULT_MIN_PASSWORD_LEN) {
+          throw new Error(`New vault password must be at least ${VAULT_MIN_PASSWORD_LEN} characters`);
+        }
+        const btcIdx = plain.btcIndex ?? settings.btcIndex ?? 0;
+        const chgIdx = plain.changeIndex ?? settings.changeIndex ?? 0;
+        const upgradedBlob = await encryptVault(
+          { mnemonic: plain.mnemonic, btcIndex: btcIdx, changeIndex: chgIdx },
+          newPassword
+        );
+        await storage.setLocal(STORAGE_KEY_VAULT, upgradedBlob);
+        if (wallet) await touchActivity();
+        await notifyChange();
+        return { ok: true, iterations: VAULT_PBKDF2_ITERATIONS };
       }
 
       case 'LSS_UI_LOCK': {

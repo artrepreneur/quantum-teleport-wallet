@@ -507,7 +507,7 @@
             </div>
 
             <div class="callout-warn hidden" id="bridge-pq-offline-note" style="margin-bottom:10px;">
-              Quantum Chain bridge node is offline in standalone L1 mode. Bitcoin L1 Receive, Send, and Shield work independently via Esplora.
+              Quantum Chain wrap/unwrap opens in Phase 2 Public Testnet. Bitcoin L1 Receive, Send, Exposure Audit, and Native BTC L1 Swaps (THORChain) are live today.
             </div>
 
             <!-- WRAP -->
@@ -544,7 +544,7 @@
                   </label>
                   <button type="button" class="btn-copy" id="bridge-refresh-oracle-btn" style="margin-top:6px;">Refresh Spot Oracle</button>
                 </div>
-                <button type="submit" class="btn btn-primary">Wrap BTC to Quantum Chain</button>
+                <button type="submit" class="btn btn-primary" id="bridge-deposit-submit-btn">Wrap BTC to Quantum Chain</button>
               </form>
             </div>
 
@@ -592,7 +592,7 @@
                   <label class="field-label hidden" id="swap-dest-addr-wrap">Destination Address
                     <input type="text" id="swap-dest-addr" placeholder="bcrt1z... or 0x..." />
                   </label>
-                  <button type="submit" class="btn btn-primary">Swap Assets</button>
+                  <button type="submit" class="btn btn-primary" id="bridge-swap-submit-btn">Swap Assets</button>
                 </form>
               </div>
 
@@ -664,7 +664,7 @@
             <div id="bridge-panel-unwrap" class="hidden">
               <div class="row-between" style="margin-bottom:6px;">
                 <span class="muted">Withdraw from Quantum Chain to Bitcoin</span>
-                <span class="pill pill-warn">0.12% Fee</span>
+                <span class="pill pill-warn">0.10% Fee</span>
               </div>
               <form id="bridge-unwrap-form" class="stack-form">
                 <label class="field-label">Destination Bitcoin Address (SegWit / P2MR)
@@ -673,7 +673,7 @@
                 <label class="field-label">Amount (satoshis)
                   <input type="number" id="unwrap-amt-sats" min="1000" value="5000000" required />
                 </label>
-                <button type="submit" class="btn btn-secondary">Unwrap to Bitcoin</button>
+                <button type="submit" class="btn btn-secondary" id="bridge-unwrap-submit-btn">Unwrap to Bitcoin</button>
               </form>
             </div>
           </div>
@@ -821,6 +821,28 @@
             <div id="settings-origins-list" class="utxo-list">
               <div class="muted">No sites connected yet.</div>
             </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>Vault Password &amp; Encryption</span>
+              <span class="pill pill-ok" id="settings-kdf-pill">PBKDF2 600k</span>
+            </div>
+            <p class="muted" style="margin:0 0 8px;">
+              Update your vault password (10+ characters) and re-encrypt your local key store with PBKDF2-SHA256 at 600,000 iterations.
+            </p>
+            <form id="change-pw-form" class="stack-form">
+              <label class="field-label">Current Password
+                <input type="password" id="change-pw-current" autocomplete="current-password" placeholder="Current Vault Password" required />
+              </label>
+              <label class="field-label">New Password (min 10 chars)
+                <input type="password" id="change-pw-new" autocomplete="new-password" minlength="10" placeholder="New Password (10+ chars)" required />
+              </label>
+              <label class="field-label">Confirm New Password
+                <input type="password" id="change-pw-confirm" autocomplete="new-password" minlength="10" placeholder="Confirm New Password" required />
+              </label>
+              <button type="submit" class="btn btn-secondary btn-sm" id="change-pw-submit-btn">Update Vault Password</button>
+            </form>
           </div>
 
           <div class="card">
