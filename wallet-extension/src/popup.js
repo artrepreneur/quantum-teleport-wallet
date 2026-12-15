@@ -473,7 +473,6 @@ function renderMainState(state) {
     document.getElementById('set-btc-backend-url').value = settings.esploraUrl;
   }
 
-  const isLiveNet = isLiveEsploraNetwork(settings.network) || settings.btcBackendMode === 'ESPLORA_HTTP';
   const seedDevBtn = document.getElementById('seed-btc-btn');
   if (seedDevBtn) seedDevBtn.classList.toggle('hidden', isLiveNet);
 
@@ -876,6 +875,14 @@ function openFullScreenPopout() {
   const url = isMv3
     ? globalThis.chrome.runtime.getURL('src/popup.html?full=1')
     : `${window.location.origin}/wallet-extension/src/popup.html?embed=1&full=1`;
+  if (isMv3 && globalThis.chrome.tabs && typeof globalThis.chrome.tabs.create === 'function') {
+    globalThis.chrome.tabs.create({ url }, () => {
+      if (globalThis.chrome.runtime?.lastError) {
+        window.open(url, '_blank', 'noopener');
+      }
+    });
+    return;
+  }
   window.open(url, '_blank', 'noopener');
 }
 

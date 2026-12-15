@@ -129,7 +129,26 @@ function validateManifestAndSources() {
         if (/\beval\s*\(|new\s+Function\s*\(/i.test(content)) {
           throw new Error(`Dynamic code execution (eval / new Function) forbidden in MV3 extension: ${rel}`);
         }
+        try {
+          execFileSync(process.execPath, ['--check', full], { stdio: 'pipe' });
+        } catch (err) {
+          const stderr = err.stderr ? String(err.stderr) : err.message;
+          throw new Error(`JavaScript syntax check failed for ${rel}: ${stderr}`);
+        }
       }
+    }
+  }
+
+  const popupHtmlPath = path.join(EXT_DIR, 'src/popup.html');
+  const popupJsPath = path.join(EXT_DIR, 'src/popup.js');
+  if (fs.existsSync(popupHtmlPath) && fs.existsSync(popupJsPath)) {
+    const popupHtml = fs.readFileSync(popupHtmlPath, 'utf8');
+    const popupJs = fs.readFileSync(popupJsPath, 'utf8');
+    const htmlIds = new Set([...popupHtml.matchAll(/\bid\s*=\s*"([^"]+)"/g)].map((m) => m[1]));
+    const referencedIds = [...new Set([...popupJs.matchAll(/getElementById\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]))];
+    const missingIds = referencedIds.filter((id) => !htmlIds.has(id));
+    if (missingIds.length > 0) {
+      throw new Error(`src/popup.js references DOM IDs missing from src/popup.html: ${missingIds.join(', ')}`);
     }
   }
 
@@ -212,6 +231,19 @@ function main() {
       fs.copyFileSync(full, dest);
     }
     stagedCount += 1;
+  }
+
+  const tempPkgPath = path.join(stageDir, 'package.json');
+  fs.writeFileSync(tempPkgPath, '{"type":"module"}\n', 'utf8');
+  try {
+    for (const stagedRel of ['src/popup.js', 'src/background.js']) {
+      const stagedPath = path.join(stageDir, stagedRel);
+      if (fs.existsSync(stagedPath)) {
+        execFileSync(process.execPath, ['--check', stagedPath], { stdio: 'pipe' });
+      }
+    }
+  } finally {
+    fs.rmSync(tempPkgPath, { force: true });
   }
 
   execFileSync('/usr/bin/zip', ['-q', '-r', '-X', zipPath, bundleName], { cwd: outDir });
