@@ -308,16 +308,7 @@ export function bip32DerivePath(seedBytes, pathStr) {
   return node;
 }
 
-export function deriveBip84AccountKey(seed64, opts = {}) {
-  const network = opts.network || 'bip360-simnet';
-  const hrp = hrpForNetwork(network);
-  const coinType = hrp === 'bc' ? 0 : 1;
-  const account = Number(opts.account || 0);
-  const change = Number(opts.change || 0);
-  const index = Number(opts.index || 0);
-  const path = `m/84'/${coinType}'/${account}'/${change}/${index}`;
-
-  const node = bip32DerivePath(seed64, path);
+function formatBip84Key(node, { path, change, index, network, hrp }) {
   const pubCompressed = node.pubCompressed;
   const pkh20 = hash160(pubCompressed);
   const p2wpkhAddress = segwitEncode(hrp, 0, pkh20);
@@ -345,6 +336,36 @@ export function deriveBip84AccountKey(seed64, opts = {}) {
     p2wshWitnessScriptHex: bytesToHex(p2wshWitnessScript),
     p2wshScriptPubKeyHex: '0020' + bytesToHex(wsh32),
   };
+}
+
+export function deriveBip84AccountKey(seed64, opts = {}) {
+  const network = opts.network || 'bip360-simnet';
+  const hrp = hrpForNetwork(network);
+  const coinType = hrp === 'bc' ? 0 : 1;
+  const account = Number(opts.account || 0);
+  const change = Number(opts.change || 0);
+  const index = Number(opts.index || 0);
+  const path = `m/84'/${coinType}'/${account}'/${change}/${index}`;
+  const node = bip32DerivePath(seed64, path);
+  return formatBip84Key(node, { path, change, index, network, hrp });
+}
+
+export function deriveBip84Range(seed64, opts = {}) {
+  const network = opts.network || 'bip360-simnet';
+  const hrp = hrpForNetwork(network);
+  const coinType = hrp === 'bc' ? 0 : 1;
+  const account = Number(opts.account || 0);
+  const change = Number(opts.change || 0);
+  const startIndex = Math.max(0, Number(opts.startIndex || 0));
+  const endIndex = Math.max(startIndex, Number(opts.endIndex || 0));
+  const branchPath = `m/84'/${coinType}'/${account}'/${change}`;
+  const branchNode = bip32DerivePath(seed64, branchPath);
+  const out = [];
+  for (let index = startIndex; index <= endIndex; index++) {
+    const child = bip32DeriveChild(branchNode, index, false);
+    out.push(formatBip84Key(child, { path: `${branchPath}/${index}`, change, index, network, hrp }));
+  }
+  return out;
 }
 
 export function deriveSingleUseBtcKeys(masterSeed, index = 0, network = 'bip360-simnet') {

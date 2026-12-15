@@ -14,7 +14,7 @@ import {
   validateBip39Mnemonic,
 } from './bip39_english.js';
 import { slhKeygen, slhSign } from './slh_dsa_128s.js';
-import { deriveBip84AccountKey } from './btc_keys.js';
+import { deriveBip84AccountKey, deriveBip84Range } from './btc_keys.js';
 import { buildDefaultWalletP2mrTree, encodeP2mrAddress } from './bip360_bip361.js';
 
 export function generateMnemonic12() {
@@ -53,28 +53,16 @@ export function deriveWalletStateFromMnemonic(
   const seed48 = concatBytes([s1, s2.subarray(0, 16)]);
   const slhKeys = slhKeygen(seed48);
 
-  // Standard BIP-84 HD SegWit v0 keys (m/84'/coin'/0'/change/index)
+  // Standard BIP-84 HD SegWit v0 keys (m/84'/coin'/0'/change/index) with 20 receive / 10 change lookahead
   const receiveIdx = Math.max(0, Number(btcIndex || 0));
   const internalIdx = Math.max(0, Number(changeIndex || 0));
-  const btcKeys = deriveBip84AccountKey(masterSeed, { network, change: 0, index: receiveIdx });
-  const btcChangeKeys = deriveBip84AccountKey(masterSeed, { network, change: 1, index: internalIdx });
-
-  // Derive HD lookahead keybag covering active + prior indices for self-custodial UTXO discovery & signing
-  const btcHdKeys = [];
-  const maxRecvLookahead = Math.max(4, receiveIdx + 2);
-  for (let i = 0; i <= maxRecvLookahead; i++) {
-    btcHdKeys.push(
-      i === receiveIdx ? btcKeys : deriveBip84AccountKey(masterSeed, { network, change: 0, index: i })
-    );
-  }
-  const maxChgLookahead = Math.max(2, internalIdx + 1);
-  for (let c = 0; c <= maxChgLookahead; c++) {
-    btcHdKeys.push(
-      c === internalIdx
-        ? btcChangeKeys
-        : deriveBip84AccountKey(masterSeed, { network, change: 1, index: c })
-    );
-  }
+  const maxRecvLookahead = Math.max(20, receiveIdx + 20);
+  const maxChgLookahead = Math.max(10, internalIdx + 10);
+  const recvKeys = deriveBip84Range(masterSeed, { network, change: 0, startIndex: 0, endIndex: maxRecvLookahead });
+  const chgKeys = deriveBip84Range(masterSeed, { network, change: 1, startIndex: 0, endIndex: maxChgLookahead });
+  const btcKeys = recvKeys[receiveIdx];
+  const btcChangeKeys = chgKeys[internalIdx];
+  const btcHdKeys = [...recvKeys, ...chgKeys];
 
   // BIP 360 P2MR script tree & witness v2 address (parity-1 control blocks, no Taproot internal key)
   const p2mrTree = buildDefaultWalletP2mrTree(hexToBytes(slhKeys.pkHex), btcKeys.pubCompressed);

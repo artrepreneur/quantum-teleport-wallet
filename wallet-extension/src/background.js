@@ -10,9 +10,19 @@ function enableSidePanelOnActionClick() {
   }
 }
 
+function ensureAutoLockAlarm() {
+  if (chrome.alarms && typeof chrome.alarms.create === 'function') {
+    chrome.alarms.create('qt_autolock_tick', { periodInMinutes: 1 });
+  }
+}
+
 enableSidePanelOnActionClick();
+ensureAutoLockAlarm();
 if (chrome.runtime && chrome.runtime.onInstalled) {
-  chrome.runtime.onInstalled.addListener(() => enableSidePanelOnActionClick());
+  chrome.runtime.onInstalled.addListener(() => {
+    enableSidePanelOnActionClick();
+    ensureAutoLockAlarm();
+  });
 }
 
 function storageGet(area, key) {
@@ -98,6 +108,14 @@ const controller = createWalletController({
   requestApproval: openApprovalModal,
   embeddedFlag: false,
 });
+
+if (chrome.alarms && chrome.alarms.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm && alarm.name === 'qt_autolock_tick') {
+      controller.ensureSessionLoaded().catch(() => {});
+    }
+  });
+}
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {

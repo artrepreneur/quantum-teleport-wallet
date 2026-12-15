@@ -45,6 +45,8 @@ export const LEGACY_STORAGE_KEY_SESSION = 'lss_pq_wallet_session_unlocked_v1';
 export const STORAGE_KEY_LAST_ACTIVE = 'qt_wallet_last_active_v1';
 export const STORAGE_KEY_LOCAL_TXS = 'qt_wallet_local_txs_v1';
 export const PQ_CHAIN_ID = 7777;
+export const MAX_UI_FEE_RATE_SAT_VB = 500;
+export const MAX_DAPP_FEE_RATE_SAT_VB = 200;
 
 export function createWalletController({
   defaultRpcUrl = 'http://127.0.0.1:3848',
@@ -87,7 +89,7 @@ export function createWalletController({
     );
     const resolvedRpc = typeof defaultRpcUrl === 'function' ? defaultRpcUrl() : defaultRpcUrl;
     const isLocalRpc = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(String(resolvedRpc || ''));
-    return Object.assign(
+    const merged = Object.assign(
       {
         rpcUrl: resolvedRpc,
         network: isLocalRpc ? 'bip360-simnet' : 'mainnet',
@@ -106,6 +108,11 @@ export function createWalletController({
       },
       res || {}
     );
+    const netLow = String(merged.network || '').toLowerCase();
+    if (netLow === 'mainnet' || netLow === 'bitcoin' || netLow === 'bc') {
+      merged.bip360MainnetActive = false;
+    }
+    return merged;
   }
 
   async function saveSettings(next) {
@@ -234,9 +241,12 @@ export function createWalletController({
     if (wallet.btcP2wshAddress) addrs.add(wallet.btcP2wshAddress);
     if (wallet.btcChangeAddress) addrs.add(wallet.btcChangeAddress);
     if (wallet.p2mrAddress) addrs.add(wallet.p2mrAddress);
+    const maxBunkerP2wshIdx = Math.max(4, Number(wallet.btcIndex || 0) + 2);
     for (const k of wallet.btcHdKeys || []) {
       addrs.add(k.p2wpkhAddress);
-      addrs.add(k.p2wshAddress);
+      if (k.change === 0 && Number(k.index || 0) <= maxBunkerP2wshIdx && k.p2wshAddress) {
+        addrs.add(k.p2wshAddress);
+      }
     }
     return addrs;
   }
@@ -357,6 +367,28 @@ export function createWalletController({
 
         const l1Audited = auditUtxoList(esploraSnap.utxos || [], signableSet, esploraSnap.reusedAddresses || []);
         const pqAudited = pqOverlay ? auditUtxoList(pqOverlay.btcUtxos || [], signableSet) : [];
+
+        // Auto-discover higher active HD gap indices from Esplora history (e.g., on phrase import or stale index)
+        if (Array.isArray(esploraSnap.auditedAddresses) && esploraSnap.auditedAddresses.length > 0) {
+          const usedSet = new Set(
+            esploraSnap.auditedAddresses.filter((a) => Number(a.txCount || 0) > 0).map((a) => a.address)
+          );
+          let nextRecv = Number(settings.btcIndex || 0);
+          let nextChg = Number(settings.changeIndex || 0);
+          for (const k of wallet.btcHdKeys || []) {
+            if (usedSet.has(k.p2wpkhAddress) || usedSet.has(k.p2wshAddress)) {
+              if (k.change === 0 && Number(k.index) > nextRecv) nextRecv = Number(k.index);
+              if (k.change === 1 && Number(k.index) > nextChg) nextChg = Number(k.index);
+            }
+          }
+          if (nextRecv > Number(settings.btcIndex || 0) || nextChg > Number(settings.changeIndex || 0)) {
+            settings.btcIndex = nextRecv;
+            settings.changeIndex = nextChg;
+            await saveSettings(settings);
+            const bumped = deriveWalletStateFromMnemonic(wallet.mnemonic, settings.network, nextRecv, nextChg);
+            await setSessionWallet(bumped);
+          }
+        }
 
         const bunkerSet = getBunkerP2wshAddressSet(wallet);
         let spendableSegwitSats = 0;
@@ -508,7 +540,8 @@ export function createWalletController({
     const snap = await fetchChainSnapshot(settings, wallet);
     const bunkerSet = getBunkerP2wshAddressSet(wallet);
     const rawUtxos = [...(snap.btcL1Utxos || [])];
-    const bunkerLocked = settings.bunkerSpendLocked !== false && params.allowBunkerSpend !== true;
+    const allowBunker = params.isDappRequest === true ? false : params.allowBunkerSpend === true;
+    const bunkerLocked = settings.bunkerSpendLocked !== false && !allowBunker;
     const candidateUtxos = bunkerLocked
       ? rawUtxos.filter((u) => u.scriptType !== 'P2WSH' && !bunkerSet.has(u.address))
       : rawUtxos;
@@ -517,11 +550,18 @@ export function createWalletController({
         'Available BTC UTXOs are spend-locked inside your Quantum Bunker (P2WSH). Unlock Bunker Spend in Shield before spending.'
       );
     }
+    const feeRateSatVb = Number(params.feeRateSatVb ?? snap.btcFees?.normalSatVb ?? 5);
+    const maxFeeCap = params.isDappRequest === true ? MAX_DAPP_FEE_RATE_SAT_VB : MAX_UI_FEE_RATE_SAT_VB;
+    if (!Number.isFinite(feeRateSatVb) || feeRateSatVb < 1 || feeRateSatVb > maxFeeCap) {
+      throw new Error(
+        `ERR_FEE_RATE_EXCEEDS_CAP: Fee rate ${feeRateSatVb} sat/vB must be between 1 and ${maxFeeCap} sat/vB`
+      );
+    }
     return buildAndSignBtcTransaction({
       utxos: candidateUtxos,
       toAddress: String(params.toAddress || '').trim(),
       amountSats: Number(params.amountSats),
-      feeRateSatVb: Number(params.feeRateSatVb || snap.btcFees?.normalSatVb || 5),
+      feeRateSatVb,
       changeAddress: wallet.btcChangeAddress,
       keys: wallet.btcHdKeys,
       selectedUtxoIds: Array.isArray(params.selectedUtxoIds) ? params.selectedUtxoIds : null,
@@ -623,6 +663,11 @@ export function createWalletController({
         return { mnemonic: generateMnemonic12() };
 
       case 'LSS_UI_CREATE_OR_IMPORT': {
+        if ((await hasVaultStored()) && msg.forceOverwrite !== true) {
+          throw new Error(
+            'ERR_VAULT_ALREADY_EXISTS: A wallet vault already exists. Reset the existing vault before creating or importing a new phrase.'
+          );
+        }
         const mnemonic = msg.mnemonic ? normalizeMnemonic(msg.mnemonic) : generateMnemonic12();
         settings.btcIndex = 0;
         settings.changeIndex = 0;
@@ -640,8 +685,13 @@ export function createWalletController({
         const vaultBlob = await getVaultBlob();
         if (!vaultBlob) throw new Error('No wallet initialized');
         const plain = await decryptVault(vaultBlob, msg.password);
-        const btcIdx = plain.btcIndex ?? settings.btcIndex ?? 0;
-        const chgIdx = plain.changeIndex ?? settings.changeIndex ?? 0;
+        const btcIdx = Math.max(Number(plain.btcIndex || 0), Number(settings.btcIndex || 0));
+        const chgIdx = Math.max(Number(plain.changeIndex || 0), Number(settings.changeIndex || 0));
+        if (btcIdx !== Number(settings.btcIndex || 0) || chgIdx !== Number(settings.changeIndex || 0)) {
+          settings.btcIndex = btcIdx;
+          settings.changeIndex = chgIdx;
+          await saveSettings(settings);
+        }
         if (
           resolveVaultIterations(vaultBlob) < VAULT_PBKDF2_ITERATIONS &&
           String(msg.password || '').length >= VAULT_MIN_PASSWORD_LEN
@@ -666,8 +716,8 @@ export function createWalletController({
         if (newPassword.length < VAULT_MIN_PASSWORD_LEN) {
           throw new Error(`New vault password must be at least ${VAULT_MIN_PASSWORD_LEN} characters`);
         }
-        const btcIdx = plain.btcIndex ?? settings.btcIndex ?? 0;
-        const chgIdx = plain.changeIndex ?? settings.changeIndex ?? 0;
+        const btcIdx = Math.max(Number(plain.btcIndex || 0), Number(settings.btcIndex || 0));
+        const chgIdx = Math.max(Number(plain.changeIndex || 0), Number(settings.changeIndex || 0));
         const upgradedBlob = await encryptVault(
           { mnemonic: plain.mnemonic, btcIndex: btcIdx, changeIndex: chgIdx },
           newPassword
@@ -785,10 +835,14 @@ export function createWalletController({
 
       case 'LSS_UI_SET_SETTINGS': {
         if (wallet) await touchActivity();
+        const targetNetwork = String(msg.network || settings.network || '').toLowerCase();
+        const isMainnetTarget = targetNetwork === 'mainnet' || targetNetwork === 'bitcoin' || targetNetwork === 'bc';
+        if (msg.bip360MainnetActive === true && isMainnetTarget) {
+          throw new Error(
+            'ERR_BIP360_MAINNET_NOT_ACTIVATED: Mainnet BIP-360 activation is hardcoded disabled until consensus soft-fork activation.'
+          );
+        }
         if (msg.network) {
-          if (msg.network === 'mainnet' && msg.bip360MainnetActive === true) {
-            assertP2mrSendSafe('mainnet', true);
-          }
           settings.network = msg.network;
           if (!msg.btcBackendMode) {
             if (isLiveBitcoinNetwork(msg.network)) {
@@ -802,7 +856,11 @@ export function createWalletController({
         if (msg.btcBackendMode) settings.btcBackendMode = String(msg.btcBackendMode).toUpperCase();
         if (msg.esploraUrl) settings.esploraUrl = String(msg.esploraUrl).trim();
         if (msg.bip361Phase) settings.bip361Phase = String(msg.bip361Phase).toUpperCase();
-        if (typeof msg.bip360MainnetActive === 'boolean') settings.bip360MainnetActive = msg.bip360MainnetActive;
+        if (isMainnetTarget) {
+          settings.bip360MainnetActive = false;
+        } else if (typeof msg.bip360MainnetActive === 'boolean') {
+          settings.bip360MainnetActive = msg.bip360MainnetActive;
+        }
         if (typeof msg.developerMode === 'boolean') settings.developerMode = msg.developerMode;
         if (typeof msg.seedBackedUp === 'boolean') settings.seedBackedUp = msg.seedBackedUp;
         if (msg.autoLockMinutes !== undefined && Number.isFinite(Number(msg.autoLockMinutes))) {
@@ -1268,7 +1326,15 @@ export function createWalletController({
       return handleUiMessage({ type: 'LSS_UI_NEXT_BTC_ADDRESS' });
     }
     if (method === 'buildAndSignPsbt') {
-      enforceBip361SendPolicy(params.toAddress, {
+      const safePsbtParams = {
+        toAddress: params.toAddress,
+        amountSats: params.amountSats,
+        feeRateSatVb: params.feeRateSatVb,
+        selectedUtxoIds: params.selectedUtxoIds,
+        opReturnMemo: params.opReturnMemo,
+        isDappRequest: true,
+      };
+      enforceBip361SendPolicy(safePsbtParams.toAddress, {
         phase: settings.bip361Phase,
         network: settings.network,
         bip360MainnetActive: settings.bip360MainnetActive,
@@ -1277,14 +1343,22 @@ export function createWalletController({
         action: 'SIGN_BTC_PSBT',
         origin,
         title,
-        summary: `Sign BIP-174 PSBT sending ${Number(params.amountSats || 0).toLocaleString()} sats -> ${params.toAddress}`,
-        details: params,
+        summary: `Sign BIP-174 PSBT sending ${Number(safePsbtParams.amountSats || 0).toLocaleString()} sats -> ${safePsbtParams.toAddress}`,
+        details: safePsbtParams,
       });
       if (!approved) throw new Error('PSBT signing rejected');
-      return buildBtcTxFromWallet(await ensureSessionLoaded(), settings, params);
+      return buildBtcTxFromWallet(await ensureSessionLoaded(), settings, safePsbtParams);
     }
     if (method === 'sendBitcoin') {
-      enforceBip361SendPolicy(params.toAddress, {
+      const safeSendParams = {
+        toAddress: params.toAddress,
+        amountSats: params.amountSats,
+        feeRateSatVb: params.feeRateSatVb,
+        selectedUtxoIds: params.selectedUtxoIds,
+        opReturnMemo: params.opReturnMemo,
+        isDappRequest: true,
+      };
+      enforceBip361SendPolicy(safeSendParams.toAddress, {
         phase: settings.bip361Phase,
         network: settings.network,
         bip360MainnetActive: settings.bip360MainnetActive,
@@ -1293,22 +1367,31 @@ export function createWalletController({
         action: 'SEND_BITCOIN_L1',
         origin,
         title,
-        summary: `Send ${Number(params.amountSats || 0).toLocaleString()} sats BTC -> ${params.toAddress} (${params.feeRateSatVb || 5} sat/vB)`,
-        details: params,
+        summary: `Send ${Number(safeSendParams.amountSats || 0).toLocaleString()} sats BTC -> ${safeSendParams.toAddress} (${safeSendParams.feeRateSatVb || 5} sat/vB)`,
+        details: safeSendParams,
       });
       if (!approved) throw new Error('Bitcoin send rejected');
-      return handleUiMessage({ type: 'LSS_UI_SEND_BTC_L1', ...params });
+      return handleUiMessage({
+        type: 'LSS_UI_SEND_BTC_L1',
+        toAddress: safeSendParams.toAddress,
+        amountSats: safeSendParams.amountSats,
+        feeRateSatVb: safeSendParams.feeRateSatVb,
+        selectedUtxoIds: safeSendParams.selectedUtxoIds,
+        opReturnMemo: safeSendParams.opReturnMemo,
+        isDappRequest: true,
+      });
     }
     if (method === 'pushTx') {
+      const rawTxHex = String(params.rawTxHex || '').trim();
       const approved = await requestApproval({
         action: 'PUSH_BTC_TX',
         origin,
         title,
         summary: 'Broadcast signed Bitcoin transaction',
-        details: { rawTxHex: params.rawTxHex },
+        details: { rawTxHex },
       });
       if (!approved) throw new Error('Broadcast rejected');
-      return handleUiMessage({ type: 'LSS_UI_SEND_BTC_L1', rawTxHex: params.rawTxHex });
+      return handleUiMessage({ type: 'LSS_UI_SEND_BTC_L1', rawTxHex, isDappRequest: true });
     }
     if (method === 'signPqMessage') {
       const approved = await requestApproval({
@@ -1372,20 +1455,32 @@ export function createWalletController({
         details: plan,
       });
       if (!approved) throw new Error('BIP 361 migration rejected');
-      return handleUiMessage({ type: 'LSS_UI_SUBMIT_MIGRATION', ...params });
+      return handleUiMessage({
+        type: 'LSS_UI_SUBMIT_MIGRATION',
+        targetMode,
+        onlyExposed: params.onlyExposed !== false,
+      });
     }
     if (method === 'requestBridgeDeposit') {
       const amountSats = Number(params.amountSats || 10000000);
       const route = String(params.route || 'QUANTUM_CHAIN').toUpperCase();
+      const safeDeposit = {
+        utxoId: params.utxoId || null,
+        amountSats,
+        proveStark: Boolean(params.proveStark),
+        route,
+        destChain: params.destChain || 'QUANTUM_CHAIN',
+        destEvmAddress: params.destEvmAddress || '',
+      };
       const approved = await requestApproval({
         action: 'BRIDGE_BTC_TO_PQ',
         origin,
         title,
         summary: `Bridge ${amountSats.toLocaleString()} sats BTC via ${route}`,
-        details: params,
+        details: safeDeposit,
       });
       if (!approved) throw new Error('Bridge deposit rejected');
-      return handleUiMessage({ type: 'LSS_UI_BRIDGE_DEPOSIT', ...params });
+      return handleUiMessage({ type: 'LSS_UI_BRIDGE_DEPOSIT', ...safeDeposit });
     }
     if (method === 'requestQuantumSwap') {
       const inAsset = String(params.inAsset || 'pqBTC');

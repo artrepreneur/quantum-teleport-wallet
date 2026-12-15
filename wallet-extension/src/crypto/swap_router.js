@@ -71,7 +71,7 @@ export function isQuoteExpired(quote, nowMs = Date.now()) {
 
 export function parseThorchainSwapQuote(
   raw,
-  { amountSats, targetId, slippageBps = 100, nowMs = Date.now(), endpoint = '' } = {}
+  { amountSats, targetId, destAddress = '', slippageBps = 100, nowMs = Date.now(), endpoint = '' } = {}
 ) {
   if (!raw || typeof raw !== 'object') {
     throw new Error('Malformed THORChain quote payload');
@@ -89,6 +89,15 @@ export function parseThorchainSwapQuote(
   const memo = String(raw.memo || '').trim();
   if (!inboundAddress || !memo) {
     throw new Error('Swap quote missing inbound_address or OP_RETURN memo');
+  }
+  const cleanDest = String(destAddress || '').trim();
+  if (cleanDest) {
+    const matchesDest = target.addressKind === 'evm'
+      ? memo.toLowerCase().includes(cleanDest.toLowerCase())
+      : memo.includes(cleanDest);
+    if (!matchesDest) {
+      throw new Error('ERR_SWAP_MEMO_DEST_MISMATCH: Returned THORChain memo does not match destination address');
+    }
   }
   const memoBytes = utf8ToBytes(memo);
   if (memoBytes.length > 80) {
@@ -222,6 +231,7 @@ export async function fetchLiveBtcSwapQuote({
   }
   const qs = new URLSearchParams(paramsObj).toString();
 
+  const verifiedQuotes = [];
   let lastErr = 'non-custodial swap router unreachable';
   for (const base of endpoints) {
     const cleanBase = String(base).replace(/\/+$/, '');
@@ -237,18 +247,35 @@ export async function fetchLiveBtcSwapQuote({
         lastErr = data.error || `HTTP ${res.status} from ${cleanBase}`;
         continue;
       }
-      return parseThorchainSwapQuote(data, {
+      const parsed = parseThorchainSwapQuote(data, {
         amountSats: sats,
         targetId: target.id,
+        destAddress,
         slippageBps,
         nowMs: Number(nowFn()),
         endpoint: cleanBase,
       });
+      verifiedQuotes.push(parsed);
+      if (verifiedQuotes.length >= 2) break;
     } catch (err) {
       lastErr = err && err.name === 'AbortError' ? 'Quote request timed out' : err.message || 'Fetch error';
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  if (verifiedQuotes.length >= 2 && verifiedQuotes[0].inboundAddress !== verifiedQuotes[1].inboundAddress) {
+    return {
+      available: false,
+      reason: 'ERR_SWAP_INBOUND_MISMATCH: Thornode endpoints disagreed on inbound vault address; swap aborted for safety.',
+    };
+  }
+  if (verifiedQuotes.length >= 1) {
+    return {
+      ...verifiedQuotes[0],
+      crossVerified: verifiedQuotes.length >= 2,
+      verifiedEndpoints: verifiedQuotes.length,
+    };
   }
 
   return {
