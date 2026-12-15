@@ -3,6 +3,11 @@
 
 import { utf8ToBytes } from './sha256.js';
 
+export const THORCHAIN_AFFILIATE_CONFIG = {
+  affiliate: '',
+  affiliateBps: 0,
+};
+
 export const THORNODE_ENDPOINTS = [
   'https://thornode.ninerealms.com',
   'https://thornode.thorchain.liquify.com',
@@ -161,6 +166,8 @@ export async function fetchLiveBtcSwapQuote({
   targetId,
   destAddress,
   slippageBps = 100,
+  affiliate = THORCHAIN_AFFILIATE_CONFIG.affiliate,
+  affiliateBps = THORCHAIN_AFFILIATE_CONFIG.affiliateBps,
   fetchImpl = null,
   nowFn = () => Date.now(),
   endpoints = THORNODE_ENDPOINTS,
@@ -200,13 +207,20 @@ export async function fetchLiveBtcSwapQuote({
     return { available: false, reason: 'Quote unavailable — network fetch API missing.' };
   }
 
-  const qs = new URLSearchParams({
+  const paramsObj = {
     from_asset: 'BTC.BTC',
     to_asset: target.id,
     amount: String(sats),
     destination: String(destAddress).trim(),
     tolerance_bps: String(Math.max(10, Math.min(5000, Math.floor(Number(slippageBps || 100))))),
-  }).toString();
+  };
+  const cleanAffiliate = String(affiliate || '').trim();
+  const boundedAffBps = Math.max(0, Math.min(500, Math.floor(Number(affiliateBps || 0))));
+  if (cleanAffiliate && boundedAffBps > 0) {
+    paramsObj.affiliate = cleanAffiliate;
+    paramsObj.affiliate_bps = String(boundedAffBps);
+  }
+  const qs = new URLSearchParams(paramsObj).toString();
 
   let lastErr = 'non-custodial swap router unreachable';
   for (const base of endpoints) {

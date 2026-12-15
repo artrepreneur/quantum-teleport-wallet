@@ -298,6 +298,18 @@ function renderReceiveView() {
     freshBtn.classList.add('hidden');
     if (copyBtn) copyBtn.disabled = false;
     pathEl.textContent = 'SLH-DSA-SHA2-128s Bech32m';
+  } else if (activeReceiveType === 'bunker') {
+    address = cachedAccount.btcP2wshAddress;
+    qrPayload = `bitcoin:${address}`;
+    const bunkerLocked = cachedSettings?.bunkerSpendLocked !== false;
+    pill.textContent = bunkerLocked ? '256-bit SHA256 · Locked' : '256-bit SHA256 · P2WSH';
+    sub.textContent =
+      'Self-custodial L1 Quantum Bunker (256-bit SHA256 P2WSH). Keeps pubkeys behind a 128-bit preimage hash; spend-locked against accidental sends until BIP-360 activates.';
+    warn.classList.add('hidden');
+    if (testnet4Note) testnet4Note.classList.add('hidden');
+    freshBtn.classList.remove('hidden');
+    if (copyBtn) copyBtn.disabled = false;
+    pathEl.textContent = `${cachedAccount.btcPath || "m/84'/0'/0'/0/0"} (1-of-1 P2WSH)`;
   } else if (activeReceiveType === 'p2mr') {
     address = cachedAccount.btcP2mrAddress;
     qrPayload = `bitcoin:${address}`;
@@ -466,9 +478,29 @@ function renderMainState(state) {
   if (seedDevBtn) seedDevBtn.classList.toggle('hidden', isLiveNet);
 
   const sweepFreshBtn = document.getElementById('sweep-fresh-segwit-btn');
+  const sweepBunkerBtn = document.getElementById('sweep-bunker-p2wsh-btn');
   const sweepP2mrBtn = document.getElementById('sweep-p2mr-btn');
   if (sweepFreshBtn) sweepFreshBtn.classList.toggle('hidden', !isLiveNet);
+  if (sweepBunkerBtn) sweepBunkerBtn.classList.toggle('hidden', !isLiveNet);
   if (sweepP2mrBtn) sweepP2mrBtn.classList.toggle('hidden', isLiveNet);
+
+  const bunkerPill = document.getElementById('bunker-balance-pill');
+  const bunkerToggle = document.getElementById('set-bunker-lock-toggle');
+  const bunkerDesc = document.getElementById('bunker-lock-desc');
+  const bunkerSats = Number(chainSnapshot?.btcBalance?.bunkerP2wshSats || 0);
+  const bunkerLocked = settings.bunkerSpendLocked !== false;
+  if (bunkerPill) {
+    bunkerPill.textContent = bunkerSats > 0 ? `${formatUnits(bunkerSats, 8)} BTC` : '0 sats';
+    bunkerPill.className = bunkerSats > 0 ? 'pill pill-ok' : 'pill pill-net';
+  }
+  if (bunkerToggle) bunkerToggle.checked = bunkerLocked;
+  if (bunkerDesc) {
+    bunkerDesc.textContent = bunkerLocked
+      ? 'P2WSH UTXOs excluded from regular sends & swaps.'
+      : 'Unlocked: P2WSH UTXOs may be spent in regular transactions.';
+  }
+
+  renderWatchMonitorList(settings.watchAddresses || [], null);
 
   const originsEntries = Object.entries(settings.connectedOrigins || {});
   const originsCountEl = document.getElementById('settings-origins-count');
@@ -1390,6 +1422,74 @@ function setBridgeMode(mode) {
     });
   }
 
+  const sweepBunkerBtn = document.getElementById('sweep-bunker-p2wsh-btn');
+  if (sweepBunkerBtn) {
+    sweepBunkerBtn.addEventListener('click', async () => {
+      try {
+        const exposed = (cachedSnapshot?.btcL1Utxos || []).filter(
+          (u) => !u.spent && u.signable && u.audit && (u.audit.riskLevel === 'CRITICAL' || u.audit.riskLevel === 'HIGH')
+        );
+        const res = await bgCall('LSS_UI_SWEEP_TO_FRESH_SEGWIT', {
+          targetType: 'P2WSH_BUNKER',
+          includeAllNonBunker: exposed.length === 0,
+        });
+        showBanner(`Moved ${res.sweptCount} UTXO(s) to spend-locked P2WSH Quantum Bunker (${shortAddr(res.destAddress, 10, 6)})`);
+        await refreshUI();
+      } catch (err) {
+        showBanner(err.message, true);
+      }
+    });
+  }
+
+  const bunkerLockToggle = document.getElementById('set-bunker-lock-toggle');
+  if (bunkerLockToggle) {
+    bunkerLockToggle.addEventListener('change', async (e) => {
+      try {
+        const locked = Boolean(e.target.checked);
+        await bgCall('LSS_UI_SET_BUNKER_LOCK', { locked });
+        showBanner(locked ? 'Quantum Bunker spend-lock enabled (zero-spend at rest).' : 'Quantum Bunker spend-lock unlocked for manual spends.');
+        await refreshUI();
+      } catch (err) {
+        showBanner(err.message, true);
+      }
+    });
+  }
+
+  const watchAddBtn = document.getElementById('shield-watch-add-btn');
+  if (watchAddBtn) {
+    watchAddBtn.addEventListener('click', async () => {
+      try {
+        const input = document.getElementById('shield-scan-addr');
+        const address = input ? input.value.trim() : '';
+        const res = await bgCall('LSS_UI_WATCH_ADD', { address });
+        if (input) input.value = '';
+        showBanner(`Added ${shortAddr(res.audited.address, 10, 6)} to Watch-Only Cold Monitor`);
+        const allAudit = await bgCall('LSS_UI_WATCH_AUDIT_ALL');
+        renderWatchMonitorList(res.watchAddresses || [], allAudit);
+      } catch (err) {
+        showBanner(err.message, true);
+      }
+    });
+  }
+
+  const watchRefreshBtn = document.getElementById('watch-refresh-all-btn');
+  if (watchRefreshBtn) {
+    watchRefreshBtn.addEventListener('click', async () => {
+      try {
+        watchRefreshBtn.disabled = true;
+        watchRefreshBtn.textContent = 'Scanning Watched Addresses...';
+        const res = await bgCall('LSS_UI_WATCH_AUDIT_ALL');
+        renderWatchMonitorList(cachedSettings?.watchAddresses || [], res);
+        showBanner(`Audited ${res.items.length} cold address(es): ${formatUnits(res.totalSats, 8)} BTC total (${res.exposedCount} exposed)`);
+      } catch (err) {
+        showBanner(err.message, true);
+      } finally {
+        watchRefreshBtn.disabled = false;
+        watchRefreshBtn.textContent = 'Refresh Watched Exposure Balances';
+      }
+    });
+  }
+
   const shieldScanForm = document.getElementById('shield-scan-form');
   if (shieldScanForm) {
     shieldScanForm.addEventListener('submit', async (e) => {
@@ -1715,3 +1815,89 @@ document.addEventListener('DOMContentLoaded', () => {
 window.addEventListener('lss-embed-refresh', () => {
   refreshUI().catch(() => {});
 });
+
+function renderWatchMonitorList(savedList = [], auditResult = null) {
+  const wrap = document.getElementById('watch-list-wrap');
+  const summaryEl = document.getElementById('watch-monitor-summary');
+  const refreshBtn = document.getElementById('watch-refresh-all-btn');
+  if (!wrap) return;
+
+  const auditMap = new Map();
+  if (auditResult && Array.isArray(auditResult.items)) {
+    for (const item of auditResult.items) {
+      auditMap.set(item.address, item);
+    }
+  }
+
+  if (summaryEl) {
+    if (auditResult && savedList.length > 0) {
+      summaryEl.textContent = `${savedList.length} watched · ${formatUnits(auditResult.exposedSats || 0, 8)} BTC exposed`;
+    } else {
+      summaryEl.textContent = `${savedList.length} ${savedList.length === 1 ? 'address' : 'addresses'}`;
+    }
+  }
+  if (refreshBtn) refreshBtn.classList.toggle('hidden', savedList.length === 0);
+
+  if (savedList.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'Add external Taproot, Legacy, or Hardware Vault addresses above to monitor exposure without importing keys.';
+    wrap.replaceChildren(empty);
+    return;
+  }
+
+  wrap.replaceChildren();
+  for (const entry of savedList) {
+    const item = auditMap.get(entry.address);
+    const card = document.createElement('div');
+    card.className = 'utxo-item';
+
+    const top = document.createElement('div');
+    top.className = 'utxo-top';
+    const addrStrong = document.createElement('strong');
+    addrStrong.className = 'mono';
+    addrStrong.textContent = shortAddr(entry.address, 10, 8);
+
+    const rightControls = document.createElement('div');
+    rightControls.style.display = 'flex';
+    rightControls.style.gap = '6px';
+    rightControls.style.alignItems = 'center';
+
+    const pill = document.createElement('span');
+    if (item && item.audit) {
+      const badge = getFriendlyExposureBadge(item.audit);
+      pill.className = `pill ${badge.cls}`;
+      pill.textContent = item.overview
+        ? `${formatUnits(item.overview.totalSats, 8)} BTC`
+        : item.classification?.type || 'Audited';
+    } else {
+      pill.className = 'pill pill-net';
+      pill.textContent = 'Click Refresh';
+    }
+
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.className = 'btn-copy';
+    rmBtn.textContent = 'Remove';
+    rmBtn.addEventListener('click', async () => {
+      try {
+        await bgCall('LSS_UI_WATCH_REMOVE', { address: entry.address });
+        await refreshUI();
+      } catch (err) {
+        showBanner(err.message, true);
+      }
+    });
+
+    rightControls.append(pill, rmBtn);
+    top.append(addrStrong, rightControls);
+
+    const sub = document.createElement('div');
+    sub.className = 'muted';
+    sub.textContent = item && item.audit
+      ? `${item.audit.addressType} · ${item.overview ? `${item.overview.spentTxoCount} prior spends` : 'offline format check'}`
+      : 'Watch-only external monitor (click Refresh Watched Exposure Balances)';
+
+    card.append(top, sub);
+    wrap.appendChild(card);
+  }
+}

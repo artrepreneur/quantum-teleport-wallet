@@ -336,8 +336,9 @@
               <span class="pill pill-net" id="receive-net-pill">SegWit L1</span>
             </div>
 
-            <div class="tab-mini seg-3" id="receive-mode-tabs">
+            <div class="tab-mini seg-4" id="receive-mode-tabs">
               <button type="button" class="tab-mini-btn active" data-recv-type="btc">Bitcoin (BTC)</button>
+              <button type="button" class="tab-mini-btn" data-recv-type="bunker">Bunker (P2WSH)</button>
               <button type="button" class="tab-mini-btn" data-recv-type="pq">Quantum (pqBTC)</button>
               <button type="button" class="tab-mini-btn" data-recv-type="p2mr">BIP-360 (P2MR)</button>
             </div>
@@ -764,6 +765,7 @@
 
             <div class="btn-pair" style="margin-top:10px;">
               <button type="button" class="btn btn-secondary btn-sm hidden" id="sweep-fresh-segwit-btn">Sweep Exposed &rarr; Fresh SegWit</button>
+              <button type="button" class="btn btn-primary btn-sm hidden" id="sweep-bunker-p2wsh-btn">Move to Quantum Bunker</button>
               <button type="button" class="btn btn-secondary btn-sm" id="sweep-p2mr-btn">Sweep Exposed &rarr; P2MR</button>
               <button type="button" class="btn btn-primary btn-sm" id="sweep-pqchain-btn">Move to Quantum Chain</button>
             </div>
@@ -771,14 +773,38 @@
 
           <div class="card">
             <div class="card-title-row">
-              <span>Check Any Bitcoin Address</span>
-              <span class="eyebrow">Live exposure audit</span>
+              <span>Self-Custodial L1 Quantum Bunker (P2WSH)</span>
+              <span class="pill pill-net" id="bunker-balance-pill">0 sats</span>
+            </div>
+            <p class="muted" style="margin:0 0 8px;">
+              256-bit <span class="mono">SHA256</span> Native SegWit cold-hold bucket (<span class="mono">P2WSH</span>). Spend-lock prevents routine sends or swaps from touching bunker UTXOs until you unlock or BIP-360 activates.
+            </p>
+            <label class="switch-row">
+              <div>
+                <div style="font-weight:600; font-size:12.5px;">Bunker Spend Lock (Zero-Spend Protection)</div>
+                <div class="muted" id="bunker-lock-desc">P2WSH UTXOs excluded from regular sends &amp; swaps.</div>
+              </div>
+              <input type="checkbox" id="set-bunker-lock-toggle" checked />
+            </label>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>Watch-Only Cold Address Monitor</span>
+              <span class="eyebrow" id="watch-monitor-summary">0 addresses</span>
             </div>
             <form id="shield-scan-form" class="inline-input-btn">
               <input type="text" id="shield-scan-addr" placeholder="Paste any Bitcoin address (bc1q... / bc1p... / tb1...)" required />
               <button type="submit" class="btn btn-secondary btn-sm" id="shield-scan-btn">Audit</button>
+              <button type="button" class="btn btn-primary btn-sm" id="shield-watch-add-btn">+ Watch</button>
             </form>
             <div id="shield-scan-result" class="shield-summary hidden" style="margin-top:10px;"></div>
+            <div id="watch-list-wrap" class="utxo-list" style="margin-top:10px;">
+              <div class="muted">Add external Taproot, Legacy, or Hardware Vault addresses above to monitor exposure without importing keys.</div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="watch-refresh-all-btn" style="width:100%; margin-top:8px;">
+              Refresh Watched Exposure Balances
+            </button>
           </div>
 
           <div class="card">

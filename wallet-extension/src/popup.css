@@ -892,6 +892,7 @@ textarea {
 /* SEGMENTED TABS & UNIT SWITCH */
 .tab-mini { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: var(--q-s3); }
 .tab-mini.seg-3 { grid-template-columns: repeat(3, 1fr); }
+.tab-mini.seg-4 { grid-template-columns: repeat(2, 1fr); }
 .tab-mini-btn {
   min-height: 40px;
   background: var(--q-canvas);

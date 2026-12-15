@@ -101,6 +101,8 @@ export function createWalletController({
         autoLockMinutes: 15,
         developerMode: false,
         seedBackedUp: false,
+        bunkerSpendLocked: true,
+        watchAddresses: [],
       },
       res || {}
     );
@@ -248,6 +250,44 @@ export function createWalletController({
     return addrs;
   }
 
+  function getBunkerP2wshAddressSet(wallet) {
+    const addrs = new Set();
+    if (wallet?.btcP2wshAddress) addrs.add(wallet.btcP2wshAddress);
+    for (const k of wallet?.btcHdKeys || []) {
+      if (k.p2wshAddress) addrs.add(k.p2wshAddress);
+    }
+    return addrs;
+  }
+
+  async function auditSingleExternalAddress(rawAddr, settings, useEsplora = true) {
+    const addr = String(rawAddr || '').trim();
+    if (!addr) throw new Error('Bitcoin address is required to audit');
+    const cls = classifyBtcAddress(addr);
+    let targetNet = settings.network;
+    if (cls.hrp === 'bc') targetNet = 'mainnet';
+    else if (cls.hrp === 'tb' && !isLiveBitcoinNetwork(settings.network)) targetNet = 'testnet4';
+
+    let overview = null;
+    if ((settings.btcBackendMode === 'ESPLORA_HTTP' || isLiveBitcoinNetwork(targetNet)) && useEsplora) {
+      try {
+        const endpoints = buildEsploraEndpoints(targetNet, targetNet === settings.network ? settings.esploraUrl : '');
+        overview = await fetchAddressOverview(endpoints, addr, { fetchImpl: activeFetch });
+      } catch (_) {}
+    }
+    const audit = classifyUtxoQuantumExposure(
+      { address: addr, scriptType: cls.type, hrp: cls.hrp, addressReused: Boolean(overview?.hasSpentOnChain) },
+      {}
+    );
+    return {
+      address: addr,
+      network: targetNet,
+      classification: cls,
+      audit,
+      overview,
+      liveOnChainChecked: Boolean(overview),
+    };
+  }
+
   function auditUtxoList(utxos, signableSet, externalReused = []) {
     const unspent = (utxos || []).filter((u) => !u.spent);
     const addrCounts = new Map();
@@ -318,15 +358,26 @@ export function createWalletController({
         const l1Audited = auditUtxoList(esploraSnap.utxos || [], signableSet, esploraSnap.reusedAddresses || []);
         const pqAudited = pqOverlay ? auditUtxoList(pqOverlay.btcUtxos || [], signableSet) : [];
 
+        const bunkerSet = getBunkerP2wshAddressSet(wallet);
         let spendableSegwitSats = 0;
+        let bunkerP2wshSats = 0;
         let p2mrSats = 0;
         let exposedP2trSats = 0;
         let legacyExposedSats = 0;
         for (const u of l1Audited) {
-          if (u.signable) spendableSegwitSats += Number(u.valueSats || 0);
-          else if (u.scriptType === 'P2MR') p2mrSats += Number(u.valueSats || 0);
-          else if (u.scriptType === 'P2TR') exposedP2trSats += Number(u.valueSats || 0);
-          else legacyExposedSats += Number(u.valueSats || 0);
+          const val = Number(u.valueSats || 0);
+          if (u.signable && (u.scriptType === 'P2WSH' || bunkerSet.has(u.address))) {
+            bunkerP2wshSats += val;
+            spendableSegwitSats += val;
+          } else if (u.signable) {
+            spendableSegwitSats += val;
+          } else if (u.scriptType === 'P2MR') {
+            p2mrSats += val;
+          } else if (u.scriptType === 'P2TR') {
+            exposedP2trSats += val;
+          } else {
+            legacyExposedSats += val;
+          }
         }
 
         const mergedTxMap = new Map();
@@ -350,10 +401,12 @@ export function createWalletController({
           auditedAddresses: esploraSnap.auditedAddresses || [],
           btcBalance: {
             spendableSegwitSats,
+            bunkerP2wshSats,
             p2mrSats,
             exposedP2trSats,
             totalSats: spendableSegwitSats + p2mrSats + exposedP2trSats + legacyExposedSats,
           },
+          bunkerSpendLocked: settings.bunkerSpendLocked !== false,
           btcFees: esploraSnap.fees,
           btcL1Status: {
             mode: 'ESPLORA_HTTP',
@@ -384,13 +437,23 @@ export function createWalletController({
       const pqAudited = auditUtxoList(acctResp.btcUtxos || [], signableSet);
       const l1Audited = auditUtxoList(l1UtxoResp.utxos || [], signableSet);
 
+      const bunkerSet = getBunkerP2wshAddressSet(wallet);
       let spendableSegwitSats = 0;
+      let bunkerP2wshSats = 0;
       let p2mrSats = 0;
       let exposedP2trSats = 0;
       for (const u of l1Audited) {
-        if (u.signable) spendableSegwitSats += Number(u.valueSats || 0);
-        else if (u.scriptType === 'P2MR') p2mrSats += Number(u.valueSats || 0);
-        else if (u.scriptType === 'P2TR') exposedP2trSats += Number(u.valueSats || 0);
+        const val = Number(u.valueSats || 0);
+        if (u.signable && (u.scriptType === 'P2WSH' || bunkerSet.has(u.address))) {
+          bunkerP2wshSats += val;
+          spendableSegwitSats += val;
+        } else if (u.signable) {
+          spendableSegwitSats += val;
+        } else if (u.scriptType === 'P2MR') {
+          p2mrSats += val;
+        } else if (u.scriptType === 'P2TR') {
+          exposedP2trSats += val;
+        }
       }
 
       return {
@@ -403,10 +466,12 @@ export function createWalletController({
         btcL1Utxos: l1Audited,
         btcBalance: {
           spendableSegwitSats,
+          bunkerP2wshSats,
           p2mrSats,
           exposedP2trSats,
           totalSats: spendableSegwitSats + p2mrSats + exposedP2trSats,
         },
+        bunkerSpendLocked: settings.bunkerSpendLocked !== false,
         btcFees: l1FeesResp,
         btcL1Status: l1StatusResp.btcL1 || l1StatusResp,
         oracleRates: oracleResp.rates || oracleResp,
@@ -441,9 +506,19 @@ export function createWalletController({
 
   async function buildBtcTxFromWallet(wallet, settings, params = {}) {
     const snap = await fetchChainSnapshot(settings, wallet);
-    const mergedUtxos = [...(snap.btcL1Utxos || [])];
+    const bunkerSet = getBunkerP2wshAddressSet(wallet);
+    const rawUtxos = [...(snap.btcL1Utxos || [])];
+    const bunkerLocked = settings.bunkerSpendLocked !== false && params.allowBunkerSpend !== true;
+    const candidateUtxos = bunkerLocked
+      ? rawUtxos.filter((u) => u.scriptType !== 'P2WSH' && !bunkerSet.has(u.address))
+      : rawUtxos;
+    if (bunkerLocked && rawUtxos.length > 0 && candidateUtxos.length === 0) {
+      throw new Error(
+        'Available BTC UTXOs are spend-locked inside your Quantum Bunker (P2WSH). Unlock Bunker Spend in Shield before spending.'
+      );
+    }
     return buildAndSignBtcTransaction({
-      utxos: mergedUtxos,
+      utxos: candidateUtxos,
       toAddress: String(params.toAddress || '').trim(),
       amountSats: Number(params.amountSats),
       feeRateSatVb: Number(params.feeRateSatVb || snap.btcFees?.normalSatVb || 5),
@@ -641,32 +716,71 @@ export function createWalletController({
       }
 
       case 'LSS_UI_AUDIT_EXTERNAL_ADDRESS': {
-        const addr = String(msg.address || '').trim();
-        if (!addr) throw new Error('Bitcoin address is required to audit');
-        const cls = classifyBtcAddress(addr);
-        let targetNet = settings.network;
-        if (cls.hrp === 'bc') targetNet = 'mainnet';
-        else if (cls.hrp === 'tb' && !isLiveBitcoinNetwork(settings.network)) targetNet = 'testnet4';
+        return auditSingleExternalAddress(msg.address, settings, msg.useEsplora !== false);
+      }
 
-        let overview = null;
-        if ((settings.btcBackendMode === 'ESPLORA_HTTP' || isLiveBitcoinNetwork(targetNet)) && msg.useEsplora !== false) {
-          try {
-            const endpoints = buildEsploraEndpoints(targetNet, targetNet === settings.network ? settings.esploraUrl : '');
-            overview = await fetchAddressOverview(endpoints, addr, { fetchImpl: activeFetch });
-          } catch (_) {}
+      case 'LSS_UI_SET_BUNKER_LOCK': {
+        if (wallet) await touchActivity();
+        settings.bunkerSpendLocked = msg.locked !== false;
+        await saveSettings(settings);
+        await notifyChange();
+        return { bunkerSpendLocked: settings.bunkerSpendLocked };
+      }
+
+      case 'LSS_UI_WATCH_ADD': {
+        if (wallet) await touchActivity();
+        const audited = await auditSingleExternalAddress(msg.address, settings, msg.useEsplora !== false);
+        const list = Array.isArray(settings.watchAddresses) ? settings.watchAddresses.slice() : [];
+        if (!list.some((item) => item.address === audited.address)) {
+          if (list.length >= 25) {
+            throw new Error('Watch-only limit reached (max 25 cold addresses)');
+          }
+          list.push({
+            address: audited.address,
+            label: String(msg.label || '').trim().slice(0, 48),
+            addedAt: Number(nowFn()),
+          });
+          settings.watchAddresses = list;
+          await saveSettings(settings);
+          await notifyChange();
         }
-        const audit = classifyUtxoQuantumExposure(
-          { address: addr, scriptType: cls.type, hrp: cls.hrp, addressReused: Boolean(overview?.hasSpentOnChain) },
-          {}
-        );
-        return {
-          address: addr,
-          network: targetNet,
-          classification: cls,
-          audit,
-          overview,
-          liveOnChainChecked: Boolean(overview),
-        };
+        return { watchAddresses: settings.watchAddresses || [], audited };
+      }
+
+      case 'LSS_UI_WATCH_REMOVE': {
+        if (wallet) await touchActivity();
+        const targetAddr = String(msg.address || '').trim();
+        const list = Array.isArray(settings.watchAddresses) ? settings.watchAddresses : [];
+        settings.watchAddresses = list.filter((item) => item.address !== targetAddr);
+        await saveSettings(settings);
+        await notifyChange();
+        return { watchAddresses: settings.watchAddresses };
+      }
+
+      case 'LSS_UI_WATCH_AUDIT_ALL': {
+        if (wallet) await touchActivity();
+        const list = Array.isArray(settings.watchAddresses) ? settings.watchAddresses : [];
+        const items = [];
+        for (const entry of list) {
+          try {
+            const res = await auditSingleExternalAddress(entry.address, settings, msg.useEsplora !== false);
+            items.push({ ...res, label: entry.label || '' });
+          } catch (err) {
+            items.push({ address: entry.address, label: entry.label || '', error: err.message });
+          }
+        }
+        let totalSats = 0;
+        let exposedSats = 0;
+        let exposedCount = 0;
+        for (const it of items) {
+          const bal = Number(it.overview?.totalSats || 0);
+          totalSats += bal;
+          if (it.audit && (it.audit.riskLevel === 'CRITICAL' || it.audit.riskLevel === 'HIGH')) {
+            exposedCount += 1;
+            exposedSats += bal;
+          }
+        }
+        return { items, totalSats, exposedSats, exposedCount };
       }
 
       case 'LSS_UI_SET_SETTINGS': {
@@ -859,14 +973,23 @@ export function createWalletController({
         if (!wallet) throw new Error('Wallet locked');
         await touchActivity();
         const snap = await fetchChainSnapshot(settings, wallet);
+        const targetType = msg.targetType === 'P2WSH_BUNKER' ? 'P2WSH_BUNKER' : 'P2WPKH';
+        const bunkerSet = getBunkerP2wshAddressSet(wallet);
         const signableUtxos = (snap.btcL1Utxos || []).filter((u) => !u.spent && u.signable);
+        const nonBunkerSignable = signableUtxos.filter((u) => u.scriptType !== 'P2WSH' && !bunkerSet.has(u.address));
         const exposedUtxos = signableUtxos.filter(
           (u) => u.audit && (u.audit.riskLevel === 'CRITICAL' || u.audit.riskLevel === 'HIGH')
         );
-        const toSweep = msg.includeAllSignable ? signableUtxos : exposedUtxos;
+        const toSweep = msg.includeAllNonBunker
+          ? nonBunkerSignable
+          : msg.includeAllSignable
+            ? signableUtxos
+            : exposedUtxos;
         if (toSweep.length === 0) {
           throw new Error(
-            'No exposed signable SegWit UTXOs found to sweep (external Taproot keys must be swept from their originating wallet)'
+            targetType === 'P2WSH_BUNKER'
+              ? 'No eligible exposed/standard UTXOs found to sweep into Quantum Bunker (P2WSH)'
+              : 'No exposed signable SegWit UTXOs found to sweep (external Taproot keys must be swept from their originating wallet)'
           );
         }
         const totalIn = toSweep.reduce((s, u) => s + Number(u.valueSats || 0), 0);
@@ -885,7 +1008,8 @@ export function createWalletController({
           freshIdx,
           settings.changeIndex || 0
         );
-        while (dirtyAddrs.has(freshState.btcP2wpkhAddress) && freshIdx < Number(settings.btcIndex || 0) + 50) {
+        const pickDest = (st) => (targetType === 'P2WSH_BUNKER' ? st.btcP2wshAddress : st.btcP2wpkhAddress);
+        while (dirtyAddrs.has(pickDest(freshState)) && freshIdx < Number(settings.btcIndex || 0) + 50) {
           freshIdx += 1;
           freshState = deriveWalletStateFromMnemonic(
             wallet.mnemonic,
@@ -895,9 +1019,10 @@ export function createWalletController({
           );
         }
 
+        const destAddress = pickDest(freshState);
         const built = buildAndSignBtcTransaction({
           utxos: toSweep,
-          toAddress: freshState.btcP2wpkhAddress,
+          toAddress: destAddress,
           amountSats: sendSats,
           feeRateSatVb: feeRate,
           changeAddress: freshState.btcChangeAddress,
@@ -946,11 +1071,12 @@ export function createWalletController({
         await notifyChange();
         return {
           ok: true,
+          targetType,
           txid: broadcastRes.txid,
           sweptCount: toSweep.length,
           sweptSats: sendSats,
           feeSats: built.feeSats,
-          destAddress: freshState.btcP2wpkhAddress,
+          destAddress,
           explorerUrl: broadcastRes.explorerUrl || null,
           backend: broadcastRes.backend || settings.btcBackendMode,
         };
