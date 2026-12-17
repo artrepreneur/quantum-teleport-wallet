@@ -1145,13 +1145,38 @@ function wireEvents() {
   for (const buyBtn of document.querySelectorAll('[data-buy-provider]')) {
     buyBtn.addEventListener('click', async () => {
       const provider = buyBtn.dataset.buyProvider || 'Provider';
-      const url = buyBtn.dataset.buyUrl || '';
-      if (cachedAccount?.btcSegwitAddress && navigator.clipboard) {
+      const fallbackUrl = buyBtn.dataset.buyUrl || '';
+      const segwitAddr = cachedAccount?.btcSegwitAddress || '';
+      if (segwitAddr && navigator.clipboard) {
         try {
-          await navigator.clipboard.writeText(cachedAccount.btcSegwitAddress);
+          await navigator.clipboard.writeText(segwitAddr);
         } catch (_) {}
       }
-      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+      if (provider === 'Coinbase' && String(cachedSettings?.network || '') === 'mainnet' && segwitAddr) {
+        try {
+          const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ac ? setTimeout(() => ac.abort(), 4000) : null;
+          let openedOnramp = false;
+          try {
+            const resp = await fetch('https://teleporter.finance/api/onramp/session', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ address: segwitAddr }),
+              signal: ac ? ac.signal : undefined,
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok && data && typeof data.onrampUrl === 'string' && data.onrampUrl.startsWith('https://pay.coinbase.com/')) {
+              window.open(data.onrampUrl, '_blank', 'noopener,noreferrer');
+              showBanner('Opened Coinbase Onramp for your BTC SegWit address.');
+              openedOnramp = true;
+            }
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+          if (openedOnramp) return;
+        } catch (_) {}
+      }
+      if (fallbackUrl) window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
       showBanner(`Copied BTC SegWit address & opened ${provider}.`);
     });
   }
