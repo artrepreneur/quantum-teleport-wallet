@@ -7,10 +7,10 @@ import { utf8ToBytes } from './sha256.js';
 
 export const NEAR_INTENTS_CONFIG = {
   quoteEndpoint: 'https://1click.chaindefuser.com/v0/quote',
-  proxyQuoteEndpoint: '', // Optional https://teleporter.finance/api/swap/quote once Partner JWT is configured
+  proxyQuoteEndpoint: 'https://teleporter.finance/api/swap/quote',
   originAssetBtc: 'nep141:btc.omft.near',
-  appFeeRecipient: '', // Set to your .near account (injected server-side with Partner JWT)
-  appFeeBps: 0,
+  appFeeRecipient: 'wetbelt9955.near',
+  appFeeBps: 35,
 };
 
 export const THORCHAIN_AFFILIATE_CONFIG = {
@@ -408,6 +408,14 @@ async function fetchNearIntentsBtcQuote({
     recipientType: 'DESTINATION_CHAIN',
     deadline: deadlineIso,
   };
+  if (NEAR_INTENTS_CONFIG.appFeeRecipient && Number(NEAR_INTENTS_CONFIG.appFeeBps || 0) > 0) {
+    payload.appFees = [
+      {
+        recipient: NEAR_INTENTS_CONFIG.appFeeRecipient,
+        fee: Math.max(0, Math.min(500, Math.floor(Number(NEAR_INTENTS_CONFIG.appFeeBps)))),
+      },
+    ];
+  }
 
   const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = ac ? setTimeout(() => ac.abort(), 8000) : null;
@@ -533,7 +541,7 @@ export async function fetchLiveBtcSwapQuote({
   refundAddress = '',
   slippageBps = 100,
   provider = 'auto',
-  nearQuoteEndpoint = NEAR_INTENTS_CONFIG.proxyQuoteEndpoint || NEAR_INTENTS_CONFIG.quoteEndpoint,
+  nearQuoteEndpoint = '',
   affiliate = THORCHAIN_AFFILIATE_CONFIG.affiliate,
   affiliateBps = THORCHAIN_AFFILIATE_CONFIG.affiliateBps,
   fetchImpl = null,
@@ -578,28 +586,35 @@ export async function fetchLiveBtcSwapQuote({
   const mode = String(provider || 'auto').toLowerCase();
   let nearErr = null;
 
-  // Primary rail: NEAR Intents 1Click API (when mode is 'auto' or 'near-intents' and refundAddress is available)
+  // Primary rail: NEAR Intents 1Click API (server proxy first for Partner JWT + appFees, then direct fallback)
   if ((mode === 'auto' || mode === 'near-intents') && target.nearAssetId) {
     if (isValidMainnetBtcAddress(refundAddress)) {
-      try {
-        return await fetchNearIntentsBtcQuote({
-          target,
-          sats,
-          destAddress,
-          refundAddress,
-          slippageBps,
-          activeFetch,
-          nowFn,
-          quoteEndpoint: nearQuoteEndpoint,
-        });
-      } catch (err) {
-        nearErr = err && err.message ? err.message : 'NEAR Intents unreachable';
-        if (/ERR_SWAP_(RECIPIENT|REFUND|INVALID_DEPOSIT)_MISMATCH|ERR_SWAP_INVALID_DEPOSIT_ADDRESS/.test(nearErr)) {
-          return { available: false, reason: nearErr };
+      const nearCandidates = nearQuoteEndpoint
+        ? [nearQuoteEndpoint]
+        : [NEAR_INTENTS_CONFIG.proxyQuoteEndpoint, NEAR_INTENTS_CONFIG.quoteEndpoint].filter(
+            (u, i, arr) => u && arr.indexOf(u) === i
+          );
+      for (const ep of nearCandidates) {
+        try {
+          return await fetchNearIntentsBtcQuote({
+            target,
+            sats,
+            destAddress,
+            refundAddress,
+            slippageBps,
+            activeFetch,
+            nowFn,
+            quoteEndpoint: ep,
+          });
+        } catch (err) {
+          nearErr = err && err.message ? err.message : 'NEAR Intents unreachable';
+          if (/ERR_SWAP_(RECIPIENT|REFUND|INVALID_DEPOSIT)_MISMATCH|ERR_SWAP_INVALID_DEPOSIT_ADDRESS/.test(nearErr)) {
+            return { available: false, reason: nearErr };
+          }
         }
-        if (mode === 'near-intents') {
-          return { available: false, reason: `Quote unavailable — ${nearErr}` };
-        }
+      }
+      if (mode === 'near-intents') {
+        return { available: false, reason: `Quote unavailable — ${nearErr}` };
       }
     } else if (mode === 'near-intents') {
       return {
