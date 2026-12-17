@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Quantum Teleport Wallet",
   "short_name": "QPort Wallet",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Self-custodial Bitcoin Native SegWit wallet with live UTXO public-key exposure audits and NIST FIPS 205 post-quantum identities.",
   "icons": {
     "16": "icons/icon16.png",
@@ -34,8 +34,8 @@
     "https://mempool.space/*",
     "https://blockstream.info/*",
     "https://api.coinbase.com/*",
-    "https://thornode.ninerealms.com/*",
-    "https://thornode.thorchain.liquify.com/*"
+    "https://1click.chaindefuser.com/*",
+    "https://gateway.liquify.com/*"
   ],
   "background": {
     "service_worker": "src/background.js",

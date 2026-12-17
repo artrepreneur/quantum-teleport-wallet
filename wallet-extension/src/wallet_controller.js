@@ -970,7 +970,9 @@ export function createWalletController({
           amountSats: msg.amountSats,
           targetId: msg.targetId,
           destAddress: msg.destAddress,
+          refundAddress: wallet ? wallet.btcP2wpkhAddress : '',
           slippageBps: msg.slippageBps,
+          provider: msg.provider || 'auto',
           fetchImpl: activeFetch,
           nowFn,
         });
@@ -988,10 +990,11 @@ export function createWalletController({
           throw new Error('ERR_SWAP_QUOTE_EXPIRED: Quote expired; fetch a fresh quote before confirming.');
         }
         const inboundAddress = String(quote.inboundAddress || '').trim();
+        const requiresMemo = quote.requiresOpReturn !== false;
         const memo = String(quote.memo || '').trim();
         const amountSats = Math.floor(Number(msg.amountSats || quote.amountSats || 0));
-        if (!inboundAddress || !memo || amountSats <= 546) {
-          throw new Error('Swap quote is missing required inboundAddress, OP_RETURN memo, or amount');
+        if (!inboundAddress || (requiresMemo && !memo) || amountSats <= 546) {
+          throw new Error('Swap quote is missing required inboundAddress, memo, or amount');
         }
         const feeRateSatVb = Number(
           msg.feeRateSatVb || quote.fees?.recommendedGasRateSatVb || 5
@@ -1001,23 +1004,25 @@ export function createWalletController({
           amountSats,
           feeRateSatVb,
           selectedUtxoIds: msg.selectedUtxoIds,
-          opReturnMemo: memo,
+          opReturnMemo: requiresMemo ? memo : '',
         });
+        const swapProvider = quote.provider || (requiresMemo ? 'THORChain' : 'NEAR Intents');
         const res = await broadcastAndRecordBtcTx(wallet, settings, base, built, {
           amountSats,
           swapMeta: {
-            provider: quote.provider || 'THORChain',
+            provider: swapProvider,
             targetId: quote.targetId,
             outSymbol: quote.outSymbol,
             expectedOutUnits: quote.expectedOutUnits,
             inboundAddress,
-            memo,
+            memo: requiresMemo ? memo : '',
           },
         });
         return {
           ...res,
+          provider: swapProvider,
           inboundAddress,
-          memo,
+          memo: requiresMemo ? memo : '',
           targetId: quote.targetId,
           outSymbol: quote.outSymbol,
           expectedOutUnits: quote.expectedOutUnits,

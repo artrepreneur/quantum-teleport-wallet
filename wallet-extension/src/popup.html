@@ -672,6 +672,9 @@
                         <option value="ETH.ETH">Ethereum (ETH) &bull; Ethereum Mainnet</option>
                         <option value="ETH.USDC-0XA0B86991C6218B36C1D19D4A2E9EB0CE3606EB48">USD Coin (USDC) &bull; Ethereum Mainnet</option>
                         <option value="SOL.SOL">Solana (SOL) &bull; Solana Mainnet</option>
+                        <option value="SOL.USDC">USD Coin (USDC) &bull; Solana Mainnet</option>
+                        <option value="BASE.ETH">Ethereum (ETH) &bull; Base Mainnet</option>
+                        <option value="BASE.USDC">USD Coin (USDC) &bull; Base Mainnet</option>
                       </select>
                     </label>
                     <label class="field-label" style="margin-top:6px;">Destination Address
@@ -688,12 +691,12 @@
 
                 <div class="shield-summary hidden" id="l1-swap-quote-box" style="margin-top:10px;">
                   <div class="utxo-top">
-                    <strong>Live Router Quote (<span id="l1-swap-provider">THORChain</span>)</strong>
+                    <strong>Live Router Quote (<span id="l1-swap-provider">NEAR Intents</span>)</strong>
                     <span class="pill pill-ok mono" id="l1-swap-expiry">--</span>
                   </div>
                   <div class="small-kv mono" id="l1-swap-quote-details" style="margin-top:6px;">--</div>
                   <div class="callout-warn" id="l1-swap-risk-note" style="margin-top:8px;">
-                    Multi-leg swap settles first via BTC L1 inbound threshold vault before target chain delivery.
+                    Non-custodial cross-chain swap sends BTC L1 to a single-use solver/router deposit address before target chain delivery.
                   </div>
                   <button type="button" class="btn btn-primary" id="l1-swap-confirm-btn" style="width:100%;margin-top:8px;" disabled>Confirm and send swap</button>
                 </div>

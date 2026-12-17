@@ -946,17 +946,25 @@ function renderL1SwapQuote(quote) {
   const detEl = document.getElementById('l1-swap-quote-details');
   const riskEl = document.getElementById('l1-swap-risk-note');
   if (unavailEl) unavailEl.classList.add('hidden');
-  if (provEl) provEl.textContent = quote.provider || 'THORChain';
+  if (provEl) provEl.textContent = quote.provider || 'NEAR Intents';
   if (detEl) {
+    const usdNote =
+      quote.amountInUsd && quote.amountOutUsd ? ` (~$${quote.amountInUsd} -> ~$${quote.amountOutUsd})` : '';
+    const legLines =
+      quote.requiresOpReturn === false
+        ? `Deposit Address: ${shortAddr(quote.inboundAddress, 14, 10)}\n` +
+          (quote.refundAddress ? `Refund SegWit: ${shortAddr(quote.refundAddress, 14, 10)}\n` : '') +
+          `Deposit Mode: Standard SegWit BTC (no OP_RETURN)`
+        : `Inbound Vault: ${shortAddr(quote.inboundAddress, 12, 8)}\n` +
+          `Memo: ${quote.memo}`;
     detEl.textContent =
-      `Estimated: ~${quote.expectedOutDisplay} ${quote.outSymbol} (${quote.outNetwork})\n` +
+      `Estimated: ~${quote.expectedOutDisplay} ${quote.outSymbol} (${quote.outNetwork})${usdNote}\n` +
       `Rate: 1 BTC \u2248 ${quote.rateOutPerBtc} ${quote.outSymbol}\n` +
       `Min Received (${quote.slippagePct} slippage): ${quote.minReceivedDisplay} ${quote.outSymbol}\n` +
-      `Outbound Fee: ${quote.fees?.outboundFeeDisplay || '--'} ${quote.fees?.asset || quote.outSymbol} (${quote.fees?.totalBps || '--'} bps total)\n` +
+      `Outbound Fee: ${quote.fees?.outboundFeeDisplay || '--'} ${quote.fees?.asset || quote.outSymbol} (${quote.fees?.totalBps ?? '--'} bps total)\n` +
       `Recommended L1 Miner Fee: ${quote.fees?.recommendedGasRateSatVb || 5} sat/vB\n` +
       `Est. Settlement: ~${Math.max(1, Math.round((quote.estimatedSeconds || 600) / 60))} min\n` +
-      `Inbound Vault: ${shortAddr(quote.inboundAddress, 12, 8)}\n` +
-      `Memo: ${quote.memo}`;
+      legLines;
   }
   if (riskEl && quote.custodyRiskNote) {
     riskEl.textContent = quote.custodyRiskNote;
