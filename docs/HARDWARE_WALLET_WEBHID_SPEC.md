@@ -1,4 +1,4 @@
-# Hardware Wallet WebHID Specification (`v0.2.1` — Ledger & Trezor)
+# Hardware Wallet WebHID Specification (`v0.2.6+` Backlog — Ledger & Trezor)
 
 ## Goal
 Allow high-balance Bitcoin holders to connect **Ledger (Nano S Plus / Nano X / Stax / Flex)** and **Trezor (Safe 3 / Safe 5 / Model T)** directly inside the Quantum Teleport Chrome Side Panel without importing any 12/24-word seed phrase into browser storage.
@@ -7,7 +7,7 @@ Allow high-balance Bitcoin holders to connect **Ledger (Nano S Plus / Nano X / S
 
 ## Architecture Over Existing BIP-174 PSBT Engine (`wallet-extension/src/crypto/btc_tx.js`)
 
-Our Pure-JS BIP-174 serializer (`btc_tx.js`) already constructs unsigned Native SegWit (`P2WPKH` / `P2WSH`) PSBTs with witness UTXOs, `OP_RETURN` THORChain swap memos, and strict change hygiene. Hardware wallet support plugs into that pipeline at two points:
+Our Pure-JS BIP-174 serializer (`btc_tx.js`) already constructs unsigned Native SegWit (`P2WPKH` / `P2WSH`) PSBTs with witness UTXOs, `OP_RETURN` fallback swap memos, and strict change hygiene. Hardware wallet support plugs into that pipeline at two points:
 
 1. **Read-Only `xpub` / `zpub` Account Import (`m/84'/0'/0'`):**
    - **Ledger:** `@ledgerhq/hw-transport-webhid` -> `AppBtc.getWalletXpub({ path: "84'/0'/0'", xpubVersion: 0x04b24746 })`.
@@ -23,7 +23,7 @@ Our Pure-JS BIP-174 serializer (`btc_tx.js`) already constructs unsigned Native 
 
 ---
 
-## Security & Manifest Checklist for `v0.2.1`
+## Security & Manifest Checklist for `v0.2.6+`
 - No `"usb"` or `"hid"` Chrome manifest permissions required (standard WebHID user-gesture picker works in Side Panel).
 - Update Privacy Policy disclosure noting optional local USB HID communication for hardware signing (zero device identifiers uploaded).
 - Verify change outputs (`isChange: true`) on-device via BIP-32 derivation path proof so malware cannot hijack change addresses.
