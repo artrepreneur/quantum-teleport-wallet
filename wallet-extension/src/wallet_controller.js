@@ -38,11 +38,17 @@ import {
 } from './crypto/vault.js';
 import {
   AI_CREDIT_PROVIDERS,
+  AI_PLAYGROUND_MODELS,
   buildAiToolSnippets,
+  checkPpqTopupStatus,
+  createPpqBtcTopupInvoice,
+  createPpqInstantAccount,
   decryptAiVault,
   encryptAiVault,
+  fetchAiCreditBalance,
   maskApiKey,
   normalizeAiKeyEntry,
+  queryAiChatCompletion,
 } from './crypto/ai_credits.js';
 
 export const STORAGE_KEY_VAULT = 'qt_wallet_vault_v1';
@@ -156,11 +162,13 @@ export function createWalletController({
       providerName: entry.providerName || AI_CREDIT_PROVIDERS[entry.provider]?.name || entry.provider,
       label: entry.label,
       maskedKey: maskApiKey(entry.apiKey),
+      hasCreditId: Boolean(entry.creditId),
       openaiBaseUrl: entry.openaiBaseUrl || '',
       anthropicBaseUrl: entry.anthropicBaseUrl || '',
       geminiBaseUrl: entry.geminiBaseUrl || '',
       updatedAt: entry.updatedAt || '',
       supportsOpenAi: Boolean(snippets.openaiEnv),
+      supportsQuery: Boolean(snippets.openaiEnv),
       supportsClaudeCode: Boolean(snippets.claudeCodeEnv),
       supportsAntigravityCli: Boolean(snippets.antigravityCliEnv),
       antigravityNote: snippets.antigravityNote,
@@ -1306,6 +1314,7 @@ export function createWalletController({
         return {
           entries: entries.map(maskAiEntry),
           providers: AI_CREDIT_PROVIDERS,
+          models: AI_PLAYGROUND_MODELS,
         };
       }
 
@@ -1317,6 +1326,7 @@ export function createWalletController({
           provider: msg.provider,
           label: msg.label,
           apiKey: msg.apiKey,
+          creditId: msg.creditId,
           openaiBaseUrl: msg.openaiBaseUrl,
           anthropicBaseUrl: msg.anthropicBaseUrl,
           geminiBaseUrl: msg.geminiBaseUrl,
@@ -1362,6 +1372,108 @@ export function createWalletController({
         await saveEncryptedAiEntries(wallet, nextEntries);
         await notifyChange();
         return { entries: nextEntries.map(maskAiEntry) };
+      }
+
+      case 'LSS_UI_AI_CREATE_PPQ_ACCOUNT': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const created = await createPpqInstantAccount(activeFetch);
+        const normalized = normalizeAiKeyEntry({
+          provider: 'ppq',
+          label: String(msg.label || 'PPQ.ai Instant').trim(),
+          apiKey: created.apiKey,
+          creditId: created.creditId,
+          updatedAt: new Date(Number(nowFn())).toISOString(),
+        });
+        const entries = await loadDecryptedAiEntries(wallet);
+        entries.unshift(normalized);
+        await saveEncryptedAiEntries(wallet, entries);
+        await notifyChange();
+        return {
+          entry: maskAiEntry(normalized),
+          entries: entries.map(maskAiEntry),
+          balanceUsd: created.balanceUsd,
+        };
+      }
+
+      case 'LSS_UI_AI_CREATE_BTC_INVOICE': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const entries = await loadDecryptedAiEntries(wallet);
+        const targetId = String(msg.id || '').trim();
+        let entry = targetId ? entries.find((e) => e.id === targetId) : entries.find((e) => e.provider === 'ppq');
+        if (!entry) {
+          const created = await createPpqInstantAccount(activeFetch);
+          entry = normalizeAiKeyEntry({
+            provider: 'ppq',
+            label: 'PPQ.ai Instant',
+            apiKey: created.apiKey,
+            creditId: created.creditId,
+            updatedAt: new Date(Number(nowFn())).toISOString(),
+          });
+          entries.unshift(entry);
+          await saveEncryptedAiEntries(wallet, entries);
+          await notifyChange();
+        }
+        if (entry.provider !== 'ppq') {
+          throw new Error('Instant in-wallet BTC invoices use a PPQ.ai key (select or create a PPQ account)');
+        }
+        const invoice = await createPpqBtcTopupInvoice(
+          { apiKey: entry.apiKey, amountUsd: msg.amountUsd },
+          activeFetch
+        );
+        return {
+          entry: maskAiEntry(entry),
+          entries: entries.map(maskAiEntry),
+          invoice,
+        };
+      }
+
+      case 'LSS_UI_AI_CHECK_INVOICE': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        return checkPpqTopupStatus(msg.invoiceId, activeFetch);
+      }
+
+      case 'LSS_UI_AI_GET_BALANCE': {
+        if (!wallet) throw new Error('Wallet locked');
+        const entries = await loadDecryptedAiEntries(wallet);
+        const targetId = String(msg.id || '').trim();
+        const entry = targetId ? entries.find((e) => e.id === targetId) : entries[0];
+        if (!entry) throw new Error('No saved AI account found');
+        const bal = await fetchAiCreditBalance(entry, activeFetch);
+        return {
+          id: entry.id,
+          provider: bal.provider,
+          balanceUsd: bal.balanceUsd,
+          nanoBalance: bal.nanoBalance,
+        };
+      }
+
+      case 'LSS_UI_AI_QUERY': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const entries = await loadDecryptedAiEntries(wallet);
+        const targetId = String(msg.id || '').trim();
+        const entry = targetId ? entries.find((e) => e.id === targetId) : entries.find((e) => Boolean(buildAiToolSnippets(e).openaiEnv));
+        if (!entry) throw new Error('Save or create an AI credit account before querying');
+        const queryRes = await queryAiChatCompletion(
+          entry,
+          { model: msg.model, prompt: msg.prompt, maxTokens: msg.maxTokens || 768 },
+          activeFetch
+        );
+        let balanceUsd = null;
+        try {
+          const bal = await fetchAiCreditBalance(entry, activeFetch);
+          balanceUsd = bal.balanceUsd;
+        } catch (_) {}
+        return {
+          id: entry.id,
+          reply: queryRes.reply,
+          model: queryRes.model,
+          usage: queryRes.usage,
+          balanceUsd,
+        };
       }
 
       case 'LSS_UI_RESET_VAULT': {

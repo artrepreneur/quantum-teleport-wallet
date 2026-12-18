@@ -413,84 +413,142 @@
           </div>
         </div>
 
-        <!-- TAB 2C: AI CREDITS (BTC -> OPENAI, CLAUDE & ANTIGRAVITY CLI) -->
+        <!-- TAB 2C: AI CREDITS (BUY BTC INVOICE, BALANCE & LIVE AI QUERY) -->
         <div class="tab-page" id="page-ai">
+          <!-- 1. LIVE BALANCE & ACTIVE ACCOUNT -->
           <div class="card">
             <div class="card-title-row">
               <button type="button" class="btn-copy" id="ai-back-btn">&larr; Assets</button>
               <span class="card-title-center">AI Token Credits</span>
-              <span class="pill pill-ok">Zero Custody</span>
-            </div>
-            <p class="muted" style="margin:0 0 10px;">
-              Fund OpenAI, Anthropic Claude / Claude Code, and Antigravity CLI with Bitcoin via zero-custody partner gateways&mdash;no credit card required.
-            </p>
-            <div class="row-2" style="gap:8px; margin-bottom:10px;">
-              <button type="button" class="btn btn-secondary btn-sm" id="ai-open-nanogpt-btn" data-ai-provider-url="https://nano-gpt.com/">NanoGPT (BTC) &#8599;</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="ai-open-ppq-btn" data-ai-provider-url="https://ppq.ai/">PPQ.ai (BTC) &#8599;</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="ai-open-aistudio-btn" data-ai-provider-url="https://aistudio.google.com/apikey">AI Studio (Antigravity) &#8599;</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="ai-open-guide-btn" data-ai-provider-url="https://teleporter.finance/ai/">Setup Guide &#8599;</button>
+              <span class="pill pill-ok" id="ai-balance-pill">$0.00 USD</span>
             </div>
 
+            <div class="row-2" style="margin-bottom:8px;">
+              <label class="field-label">Active AI Account
+                <select id="ai-active-account">
+                  <option value="">Auto-create PPQ.ai on invoice</option>
+                </select>
+              </label>
+              <div style="display:flex;align-items:flex-end;gap:6px;">
+                <button type="button" class="btn btn-secondary btn-sm" id="ai-refresh-bal-btn" style="width:100%;">Refresh Balance</button>
+              </div>
+            </div>
+
+            <!-- 2. BUY AI CREDITS WITH BTC -->
             <div style="border-top:1px solid var(--q-border); padding-top:10px;">
-              <div class="eyebrow" style="margin-bottom:6px;">Pay Gateway BTC Invoice</div>
-              <form id="ai-pay-form" class="stack-form">
-                <label class="field-label">Gateway BTC Deposit Address
-                  <input type="text" id="ai-pay-addr" placeholder="Paste NanoGPT / PPQ.ai BTC address (bc1q... / 1... / 3...)" required />
-                </label>
-                <label class="field-label">Invoice Amount (BTC)
-                  <input type="number" id="ai-pay-btc" step="any" min="0.00001" placeholder="0.00025" required />
-                </label>
-                <button type="submit" class="btn btn-primary btn-sm" id="ai-pay-prefill-btn">Prefill BTC Send &rarr;</button>
-              </form>
+              <div class="row-between" style="margin-bottom:6px;">
+                <span class="eyebrow">Buy Credits with Bitcoin</span>
+                <span class="muted">Min $10 (PPQ.ai Instant)</span>
+              </div>
+              <div class="tab-mini seg-4" id="ai-usd-presets" style="margin-bottom:8px;">
+                <button type="button" class="tab-mini-btn ai-usd-preset" data-usd="10">$10</button>
+                <button type="button" class="tab-mini-btn active ai-usd-preset" data-usd="25">$25</button>
+                <button type="button" class="tab-mini-btn ai-usd-preset" data-usd="50">$50</button>
+                <button type="button" class="tab-mini-btn ai-usd-preset" data-usd="100">$100</button>
+              </div>
+              <div class="inline-input-btn">
+                <input type="number" id="ai-buy-usd" min="10" max="10000" step="1" value="25" aria-label="USD Top-Up Amount" />
+                <button type="button" class="btn btn-primary btn-sm" id="ai-create-invoice-btn">Create BTC Invoice</button>
+              </div>
+            </div>
+
+            <div id="ai-invoice-card" class="confirm-card hidden" style="margin-top:10px;">
+              <div class="card-title-row" style="margin-bottom:4px;">
+                <strong class="status-confirmed-title" id="ai-inv-btc-due">-- BTC</strong>
+                <span class="pill pill-warn" id="ai-inv-status-pill">Unpaid</span>
+              </div>
+              <div class="mono muted" id="ai-inv-addr" style="margin-bottom:8px;word-break:break-all;">--</div>
+              <div class="btn-pair">
+                <button type="button" class="btn btn-primary btn-sm" id="ai-inv-prefill-send-btn">Pay in Send Tab &rarr;</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="ai-inv-check-btn">Check Paid</button>
+              </div>
+              <div class="inline-actions" style="margin-top:6px;">
+                <button type="button" class="btn-copy" id="ai-inv-copy-addr-btn">Copy Address</button>
+                <button type="button" class="btn-copy hidden" id="ai-inv-qr-btn">Hosted QR &#8599;</button>
+              </div>
             </div>
           </div>
 
+          <!-- 3. ASK AI LIVE -->
           <div class="card">
             <div class="card-title-row">
-              <span>Encrypted AI Key Vault</span>
-              <span class="pill pill-net" id="ai-vault-count-pill">0 keys</span>
+              <span>Ask AI (Claude, GPT &amp; Gemini)</span>
+              <span class="pill pill-net" id="ai-query-usage-pill">Ready</span>
             </div>
-            <p class="muted" style="margin:0 0 8px;">
-              Saved API keys are AES-256-GCM encrypted using a key derived from your local wallet seed and never leave this device.
-            </p>
-            <form id="ai-key-form" class="stack-form">
-              <div class="row-2">
-                <label class="field-label">Provider
-                  <select id="ai-key-provider">
-                    <option value="nanogpt">NanoGPT (OpenAI + Claude)</option>
-                    <option value="ppq">PPQ.ai (OpenAI + Claude)</option>
-                    <option value="google-aistudio">Google AI Studio (Antigravity BYOK)</option>
-                    <option value="custom">Custom Gateway (incl. Antigravity CLI)</option>
-                  </select>
-                </label>
-                <label class="field-label">Label
-                  <input type="text" id="ai-key-label" maxlength="60" placeholder="e.g. Claude Code / Codex" />
-                </label>
-              </div>
-              <label class="field-label">API Key
-                <input type="password" id="ai-key-secret" autocomplete="off" placeholder="sk-... or AIza..." required />
+            <form id="ai-query-form" class="stack-form">
+              <label class="field-label">Model
+                <select id="ai-query-model">
+                  <option value="anthropic/claude-sonnet-5.5">Anthropic &bull; Claude Sonnet 5.5</option>
+                  <option value="anthropic/claude-opus-5.5">Anthropic &bull; Claude Opus 5.5</option>
+                  <option value="openai/gpt-5.6-sol">OpenAI &bull; GPT-5.6 Sol</option>
+                  <option value="openai/gpt-5.3-codex">OpenAI &bull; GPT-5.3 Codex</option>
+                  <option value="google/gemini-3.8-flash">Google &bull; Gemini 3.8 Flash</option>
+                </select>
               </label>
-              <div id="ai-custom-urls-wrap" class="stack-form hidden">
-                <label class="field-label">OpenAI Base URL (optional)
-                  <input type="url" id="ai-custom-openai-url" placeholder="https://gateway.example.com/v1" />
-                </label>
-                <label class="field-label">Anthropic / Claude Base URL (optional)
-                  <input type="url" id="ai-custom-anthropic-url" placeholder="https://gateway.example.com" />
-                </label>
-                <label class="field-label">Antigravity CLI GOOGLE_GEMINI_BASE_URL (optional)
-                  <input type="url" id="ai-custom-gemini-url" placeholder="https://gateway.example.com/gemini" />
-                </label>
-              </div>
-              <button type="submit" class="btn btn-secondary btn-sm" id="ai-key-save-btn">Encrypt &amp; Save Key Locally</button>
+              <label class="field-label">Prompt
+                <textarea id="ai-query-prompt" rows="3" placeholder="Ask any question using your funded credits..." required></textarea>
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm" id="ai-query-submit-btn">Ask AI &rarr;</button>
             </form>
-
-            <div id="ai-keys-list" class="utxo-list" style="margin-top:10px;">
-              <div class="muted">No AI gateway keys stored yet.</div>
+            <div class="receive-addr-box" style="margin-top:8px;">
+              <div id="ai-query-output" style="white-space:pre-wrap;font-size:12.5px;line-height:1.45;text-align:left;">Responses appear here using your encrypted local API key.</div>
             </div>
+          </div>
 
-            <div class="callout-mini" style="margin-top:10px;">
-              <strong>Antigravity note:</strong> Antigravity Desktop App BYOK supports personal Google AI Studio keys only; Antigravity CLI (<code>agy</code>) also accepts custom Gemini-compatible proxies via <code>GOOGLE_GEMINI_BASE_URL</code>.
-            </div>
+          <!-- 4. ENCRYPTED API KEYS & DEVELOPER CLI SETUP -->
+          <div class="card">
+            <details id="ai-keys-details">
+              <summary style="cursor:pointer;font-weight:600;display:flex;justify-content:space-between;align-items:center;">
+                <span>Saved API Keys &amp; CLI Setup</span>
+                <span class="pill pill-net" id="ai-vault-count-pill">0 keys</span>
+              </summary>
+              <div style="margin-top:10px;">
+                <div class="row-2" style="gap:8px; margin-bottom:10px;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="ai-open-ppq-btn" data-ai-provider-url="https://ppq.ai/">PPQ.ai &#8599;</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="ai-open-nanogpt-btn" data-ai-provider-url="https://nano-gpt.com/">NanoGPT &#8599;</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="ai-open-aistudio-btn" data-ai-provider-url="https://aistudio.google.com/apikey">AI Studio &#8599;</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="ai-open-guide-btn" data-ai-provider-url="https://teleporter.finance/ai/">Web App &#8599;</button>
+                </div>
+
+                <form id="ai-key-form" class="stack-form">
+                  <div class="row-2">
+                    <label class="field-label">Provider
+                      <select id="ai-key-provider">
+                        <option value="ppq">PPQ.ai (PayPerQ)</option>
+                        <option value="nanogpt">NanoGPT</option>
+                        <option value="google-aistudio">Google AI Studio (Antigravity BYOK)</option>
+                        <option value="custom">Custom Gateway (incl. Antigravity CLI)</option>
+                      </select>
+                    </label>
+                    <label class="field-label">Label
+                      <input type="text" id="ai-key-label" maxlength="60" placeholder="e.g. Personal Credits" />
+                    </label>
+                  </div>
+                  <label class="field-label" id="ai-key-credit-id-wrap">PPQ Credit ID (optional, for balance)
+                    <input type="text" id="ai-key-credit-id" autocomplete="off" placeholder="credit_id..." />
+                  </label>
+                  <label class="field-label">API Key
+                    <input type="password" id="ai-key-secret" autocomplete="off" placeholder="sk-... or AIza..." required />
+                  </label>
+                  <div id="ai-custom-urls-wrap" class="stack-form hidden">
+                    <label class="field-label">OpenAI Base URL (optional)
+                      <input type="url" id="ai-custom-openai-url" placeholder="https://gateway.example.com/v1" />
+                    </label>
+                    <label class="field-label">Anthropic / Claude Base URL (optional)
+                      <input type="url" id="ai-custom-anthropic-url" placeholder="https://gateway.example.com" />
+                    </label>
+                    <label class="field-label">Antigravity CLI GOOGLE_GEMINI_BASE_URL (optional)
+                      <input type="url" id="ai-custom-gemini-url" placeholder="https://gateway.example.com/gemini" />
+                    </label>
+                  </div>
+                  <button type="submit" class="btn btn-secondary btn-sm" id="ai-key-save-btn">Encrypt &amp; Save Key Locally</button>
+                </form>
+
+                <div id="ai-keys-list" class="utxo-list" style="margin-top:10px;">
+                  <div class="muted">No AI keys stored yet.</div>
+                </div>
+              </div>
+            </details>
           </div>
         </div>
 

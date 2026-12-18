@@ -12,6 +12,14 @@ import {
 // Set your NanoGPT partner referral code here when ready (e.g. 'LPmEyW3r') to credit 5% off / 10% rev-share.
 export const NANOGPT_REFERRAL_CODE = '';
 
+export const AI_PLAYGROUND_MODELS = Object.freeze([
+  Object.freeze({ id: 'anthropic/claude-sonnet-5.5', label: 'Anthropic • Claude Sonnet 5.5' }),
+  Object.freeze({ id: 'anthropic/claude-opus-5.5', label: 'Anthropic • Claude Opus 5.5' }),
+  Object.freeze({ id: 'openai/gpt-5.6-sol', label: 'OpenAI • GPT-5.6 Sol' }),
+  Object.freeze({ id: 'openai/gpt-5.3-codex', label: 'OpenAI • GPT-5.3 Codex' }),
+  Object.freeze({ id: 'google/gemini-3.8-flash', label: 'Google • Gemini 3.8 Flash' }),
+]);
+
 export const AI_CREDIT_PROVIDERS = Object.freeze({
   nanogpt: Object.freeze({
     id: 'nanogpt',
@@ -114,6 +122,11 @@ export function normalizeAiKeyEntry(input = {}) {
     throw new Error('API key must be 8-512 characters with no line breaks');
   }
 
+  const creditId = String(input.creditId || '').trim();
+  if (creditId.length > 256 || /[\r\n]/.test(creditId)) {
+    throw new Error('Credit ID must be 256 characters or fewer with no line breaks');
+  }
+
   const labelRaw = String(input.label || '').trim().replace(/[\r\n]+/g, ' ');
   const label = (labelRaw || provider.name).slice(0, 60);
 
@@ -130,6 +143,7 @@ export function normalizeAiKeyEntry(input = {}) {
     providerName: provider.name,
     label,
     apiKey: rawKey,
+    creditId,
     openaiBaseUrl,
     anthropicBaseUrl,
     geminiBaseUrl,
@@ -239,5 +253,156 @@ export function buildAiToolSnippets(entry) {
     claudeSettingsJson,
     antigravityCliEnv,
     antigravityNote,
+  };
+}
+
+export async function createPpqInstantAccount(fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch API unavailable');
+  const resp = await fetchImpl('https://api.ppq.ai/accounts/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.api_key || !data.credit_id) {
+    throw new Error(data.error || data.message || `Failed to create PPQ.ai account (${resp.status})`);
+  }
+  return {
+    apiKey: String(data.api_key).trim(),
+    creditId: String(data.credit_id).trim(),
+    balanceUsd: Number(data.balance || 0),
+  };
+}
+
+export async function createPpqBtcTopupInvoice({ apiKey, amountUsd }, fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch API unavailable');
+  const amt = Number(amountUsd || 0);
+  if (!Number.isFinite(amt) || amt < 10 || amt > 10000) {
+    throw new Error('PPQ.ai on-chain BTC top-up amount must be between $10 and $10,000 USD');
+  }
+  const resp = await fetchImpl('https://api.ppq.ai/topup/create/btc', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${String(apiKey || '').trim()}`,
+    },
+    body: JSON.stringify({ amount: amt, currency: 'USD' }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.payment_address || !data.crypto_amount_due) {
+    throw new Error(data.error || data.message || `Failed to create BTC top-up invoice (${resp.status})`);
+  }
+  const cryptoAmountDue = Number(data.crypto_amount_due);
+  return {
+    invoiceId: String(data.invoice_id || ''),
+    amountUsd: Number(data.amount || amt),
+    currency: String(data.currency || 'USD'),
+    paymentAddress: String(data.payment_address).trim(),
+    cryptoAmountDue,
+    amountSats: Math.round(cryptoAmountDue * 1e8),
+    checkoutUrl: String(data.checkout_url || ''),
+    expiresAt: Number(data.expires_at || 0),
+    paid: false,
+  };
+}
+
+export async function checkPpqTopupStatus(invoiceId, fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch API unavailable');
+  const id = String(invoiceId || '').trim();
+  if (!id) throw new Error('Invoice ID required');
+  const resp = await fetchImpl(`https://api.ppq.ai/topup/status/${encodeURIComponent(id)}`);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.error || data.message || `Failed to check invoice status (${resp.status})`);
+  }
+  const st = String(data.status || data.state || 'pending').toLowerCase();
+  const paid = st === 'paid' || st === 'completed' || st === 'confirmed' || st === 'settled' || data.paid === true;
+  return { invoiceId: id, status: st, paid };
+}
+
+export async function fetchAiCreditBalance(entry, fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch API unavailable');
+  if (!entry || !entry.apiKey) throw new Error('AI account entry required');
+
+  if (entry.provider === 'nanogpt') {
+    const resp = await fetchImpl('https://api.nano-gpt.com/api/check-balance', {
+      method: 'POST',
+      headers: { 'x-api-key': entry.apiKey },
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || data.message || `NanoGPT balance check failed (${resp.status})`);
+    }
+    return {
+      provider: 'nanogpt',
+      balanceUsd: Number(data.usd_balance || 0),
+      nanoBalance: data.nano_balance !== undefined ? Number(data.nano_balance) : null,
+    };
+  }
+
+  if (entry.provider === 'ppq') {
+    if (!entry.creditId) {
+      throw new Error('PPQ Credit ID missing — add Credit ID to check balance');
+    }
+    const resp = await fetchImpl('https://api.ppq.ai/credits/balance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credit_id: entry.creditId }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || data.message || `PPQ balance check failed (${resp.status})`);
+    }
+    return {
+      provider: 'ppq',
+      balanceUsd: Number(data.balance || 0),
+      nanoBalance: null,
+    };
+  }
+
+  return { provider: entry.provider, balanceUsd: null, nanoBalance: null };
+}
+
+export async function queryAiChatCompletion(entry, { model, prompt, maxTokens = 768 }, fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch API unavailable');
+  if (!entry || !entry.apiKey) throw new Error('No AI API key selected');
+  const providerCfg = AI_CREDIT_PROVIDERS[entry.provider] || AI_CREDIT_PROVIDERS.custom;
+  const baseUrl = String(entry.openaiBaseUrl || providerCfg.openaiBaseUrl || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) {
+    throw new Error(`Provider '${entry.provider}' does not have an OpenAI-compatible chat URL`);
+  }
+  const cleanPrompt = String(prompt || '').trim();
+  if (!cleanPrompt) throw new Error('Prompt cannot be empty');
+  const chosenModel = String(model || AI_PLAYGROUND_MODELS[0].id).trim();
+
+  const resp = await fetchImpl(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${entry.apiKey}`,
+    },
+    body: JSON.stringify({
+      model: chosenModel,
+      messages: [{ role: 'user', content: cleanPrompt }],
+      max_tokens: maxTokens,
+    }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (resp.status === 402) {
+    throw new Error('Insufficient AI credit balance ($0.00). Create and pay a BTC invoice above first.');
+  }
+  if (!resp.ok) {
+    throw new Error(data.error?.message || data.error || data.message || `AI request failed (${resp.status})`);
+  }
+  const reply = String(data.choices?.[0]?.message?.content || '').trim() || '(Empty model response)';
+  const usage = data.usage || {};
+  return {
+    reply,
+    model: String(data.model || chosenModel),
+    usage: {
+      promptTokens: Number(usage.prompt_tokens || 0),
+      completionTokens: Number(usage.completion_tokens || 0),
+      totalTokens: Number(usage.total_tokens || (Number(usage.prompt_tokens || 0) + Number(usage.completion_tokens || 0))),
+    },
   };
 }

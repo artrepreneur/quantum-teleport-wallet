@@ -368,11 +368,58 @@ function renderBuyView() {
   if (addrEl) addrEl.textContent = cachedAccount.btcSegwitAddress || '--';
 }
 
+let cachedActiveAiInvoice = null;
+
 function toggleAiCustomUrlsWrap() {
   const sel = document.getElementById('ai-key-provider');
   const wrap = document.getElementById('ai-custom-urls-wrap');
-  if (!sel || !wrap) return;
-  wrap.classList.toggle('hidden', sel.value !== 'custom');
+  const creditWrap = document.getElementById('ai-key-credit-id-wrap');
+  if (wrap && sel) wrap.classList.toggle('hidden', sel.value !== 'custom');
+  if (creditWrap && sel) creditWrap.classList.toggle('hidden', sel.value !== 'ppq');
+}
+
+function renderActiveAiInvoice(inv) {
+  cachedActiveAiInvoice = inv;
+  const card = document.getElementById('ai-invoice-card');
+  if (!card || !inv) return;
+  document.getElementById('ai-inv-btc-due').textContent = `${inv.cryptoAmountDue} BTC (~$${Number(inv.amountUsd).toFixed(0)})`;
+  document.getElementById('ai-inv-addr').textContent = inv.paymentAddress;
+  const pill = document.getElementById('ai-inv-status-pill');
+  if (pill) {
+    pill.textContent = inv.paid ? 'Paid' : 'Unpaid';
+    pill.className = inv.paid ? 'pill pill-ok' : 'pill pill-warn';
+  }
+  const qrBtn = document.getElementById('ai-inv-qr-btn');
+  if (qrBtn) {
+    qrBtn.classList.toggle('hidden', !(inv.checkoutUrl && inv.checkoutUrl.startsWith('https://')));
+  }
+  card.classList.remove('hidden');
+}
+
+async function refreshActiveAiBalance() {
+  const pill = document.getElementById('ai-balance-pill');
+  const activeSel = document.getElementById('ai-active-account');
+  const selectedId = activeSel ? activeSel.value : '';
+  if (!pill) return;
+  if (!cachedAccount || !selectedId) {
+    pill.textContent = '$0.00 USD';
+    pill.className = 'pill pill-net';
+    return;
+  }
+  try {
+    const res = await bgCall('LSS_UI_AI_GET_BALANCE', { id: selectedId });
+    if (typeof res?.balanceUsd === 'number') {
+      const usd = res.balanceUsd;
+      pill.textContent = `$${usd.toFixed(usd >= 1 || usd === 0 ? 2 : 4)} USD`;
+      pill.className = usd > 0 ? 'pill pill-ok' : 'pill pill-warn';
+    } else {
+      pill.textContent = 'Key Only';
+      pill.className = 'pill pill-net';
+    }
+  } catch (err) {
+    pill.textContent = 'Balance n/a';
+    pill.className = 'pill pill-net';
+  }
 }
 
 async function copyAiSnippet(id, kind, successLabel) {
@@ -401,6 +448,7 @@ async function copyAiSnippet(id, kind, successLabel) {
 async function renderAiView() {
   const listEl = document.getElementById('ai-keys-list');
   const countPill = document.getElementById('ai-vault-count-pill');
+  const activeSel = document.getElementById('ai-active-account');
   toggleAiCustomUrlsWrap();
   if (!listEl) return;
   if (!cachedAccount) {
@@ -408,15 +456,39 @@ async function renderAiView() {
     return;
   }
   try {
+    const prevSelected = activeSel ? activeSel.value : '';
     const res = await bgCall('LSS_UI_AI_LIST_KEYS');
     const entries = Array.isArray(res?.entries) ? res.entries : [];
     if (countPill) {
       countPill.textContent = `${entries.length} ${entries.length === 1 ? 'key' : 'keys'}`;
     }
+    if (activeSel) {
+      activeSel.replaceChildren();
+      if (entries.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'Auto-create PPQ.ai on invoice';
+        activeSel.appendChild(opt);
+      } else {
+        for (const item of entries) {
+          const opt = document.createElement('option');
+          opt.value = item.id;
+          opt.textContent = `${item.label} (${item.maskedKey})`;
+          activeSel.appendChild(opt);
+        }
+        if (prevSelected && entries.some((e) => e.id === prevSelected)) {
+          activeSel.value = prevSelected;
+        } else {
+          activeSel.value = entries[0].id;
+        }
+      }
+    }
+    await refreshActiveAiBalance();
+
     if (entries.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted';
-      empty.textContent = 'No AI gateway keys stored yet.';
+      empty.textContent = 'No AI keys stored yet.';
       listEl.replaceChildren(empty);
       return;
     }
@@ -1264,44 +1336,136 @@ function wireEvents() {
     renderAiView();
   });
   document.getElementById('ai-back-btn').addEventListener('click', () => switchTab('assets'));
+  document.getElementById('ai-active-account').addEventListener('change', refreshActiveAiBalance);
+  document.getElementById('ai-refresh-bal-btn').addEventListener('click', refreshActiveAiBalance);
+  for (const presetBtn of document.querySelectorAll('.ai-usd-preset')) {
+    presetBtn.addEventListener('click', () => {
+      document.getElementById('ai-buy-usd').value = presetBtn.dataset.usd || '25';
+      for (const b of document.querySelectorAll('.ai-usd-preset')) {
+        b.classList.toggle('active', b === presetBtn);
+      }
+    });
+  }
+  document.getElementById('ai-create-invoice-btn').addEventListener('click', async () => {
+    const btn = document.getElementById('ai-create-invoice-btn');
+    const amountUsd = Number(document.getElementById('ai-buy-usd')?.value || 0);
+    const id = document.getElementById('ai-active-account')?.value || '';
+    btn.disabled = true;
+    btn.textContent = 'Creating...';
+    try {
+      const res = await bgCall('LSS_UI_AI_CREATE_BTC_INVOICE', { id, amountUsd });
+      await renderAiView();
+      if (res?.entry?.id) {
+        const sel = document.getElementById('ai-active-account');
+        if (sel) sel.value = res.entry.id;
+      }
+      if (res?.invoice) renderActiveAiInvoice(res.invoice);
+      showBanner('BTC invoice ready — pay from Send Tab or copy address!');
+    } catch (err) {
+      showBanner(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Create BTC Invoice';
+    }
+  });
+  document.getElementById('ai-inv-prefill-send-btn').addEventListener('click', () => {
+    if (!cachedActiveAiInvoice) return;
+    const toInput = document.getElementById('btc-send-to');
+    if (toInput) toInput.value = cachedActiveAiInvoice.paymentAddress;
+    setBtcSendSats(cachedActiveAiInvoice.amountSats);
+    switchTab('btc-send');
+    showBanner(`Prefilled ${cachedActiveAiInvoice.amountSats.toLocaleString()} sats AI invoice — review fee and Send.`);
+  });
+  document.getElementById('ai-inv-copy-addr-btn').addEventListener('click', async () => {
+    if (!cachedActiveAiInvoice?.paymentAddress) return;
+    await navigator.clipboard.writeText(cachedActiveAiInvoice.paymentAddress);
+    showBanner('Copied BTC invoice deposit address!');
+  });
+  document.getElementById('ai-inv-qr-btn').addEventListener('click', () => {
+    if (cachedActiveAiInvoice?.checkoutUrl && cachedActiveAiInvoice.checkoutUrl.startsWith('https://')) {
+      window.open(cachedActiveAiInvoice.checkoutUrl, '_blank', 'noopener,noreferrer');
+    }
+  });
+  document.getElementById('ai-inv-check-btn').addEventListener('click', async () => {
+    if (!cachedActiveAiInvoice?.invoiceId) return;
+    try {
+      const st = await bgCall('LSS_UI_AI_CHECK_INVOICE', { invoiceId: cachedActiveAiInvoice.invoiceId });
+      cachedActiveAiInvoice.paid = Boolean(st?.paid);
+      renderActiveAiInvoice(cachedActiveAiInvoice);
+      if (st?.paid) {
+        showBanner('Invoice paid! Refreshing balance...');
+        await refreshActiveAiBalance();
+      } else {
+        showBanner(`Invoice status: ${st?.status || 'pending'}`);
+      }
+    } catch (err) {
+      showBanner(err.message, true);
+    }
+  });
+  document.getElementById('ai-query-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = document.getElementById('ai-active-account')?.value || '';
+    const model = document.getElementById('ai-query-model')?.value || 'anthropic/claude-sonnet-5.5';
+    const prompt = String(document.getElementById('ai-query-prompt')?.value || '').trim();
+    if (!prompt) return;
+    const btn = document.getElementById('ai-query-submit-btn');
+    const out = document.getElementById('ai-query-output');
+    const pill = document.getElementById('ai-query-usage-pill');
+    btn.disabled = true;
+    btn.textContent = 'Querying...';
+    if (pill) {
+      pill.textContent = 'Running';
+      pill.className = 'pill pill-info';
+    }
+    if (out) out.textContent = 'Waiting for AI response...';
+    try {
+      const res = await bgCall('LSS_UI_AI_QUERY', { id, model, prompt });
+      if (out) out.textContent = res.reply || '(Empty response)';
+      if (pill) {
+        pill.textContent = `${res.usage?.totalTokens || 0} tokens`;
+        pill.className = 'pill pill-ok';
+      }
+      if (typeof res.balanceUsd === 'number') {
+        const bp = document.getElementById('ai-balance-pill');
+        if (bp) {
+          bp.textContent = `$${res.balanceUsd.toFixed(res.balanceUsd >= 1 || res.balanceUsd === 0 ? 2 : 4)} USD`;
+          bp.className = res.balanceUsd > 0 ? 'pill pill-ok' : 'pill pill-warn';
+        }
+      } else {
+        await refreshActiveAiBalance();
+      }
+    } catch (err) {
+      if (out) out.textContent = err.message;
+      if (pill) {
+        pill.textContent = 'Error';
+        pill.className = 'pill pill-warn';
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Ask AI \u2192';
+    }
+  });
   for (const aiBtn of document.querySelectorAll('[data-ai-provider-url]')) {
     aiBtn.addEventListener('click', () => {
       const targetUrl = aiBtn.dataset.aiProviderUrl || '';
       if (targetUrl) window.open(targetUrl, '_blank', 'noopener,noreferrer');
     });
   }
-  document.getElementById('ai-pay-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const toAddr = String(document.getElementById('ai-pay-addr')?.value || '').trim();
-    const btcNum = Number(document.getElementById('ai-pay-btc')?.value || 0);
-    if (!/^(bc1|1|3|tb1|m|n|2|bcrt1)/i.test(toAddr)) {
-      showBanner('Enter a valid Bitcoin gateway deposit address (bc1 / 1 / 3 / tb1).', true);
-      return;
-    }
-    const sats = Math.round(btcNum * 1e8);
-    if (!Number.isFinite(sats) || sats < 546) {
-      showBanner('Enter a valid BTC invoice amount (at least 546 sats).', true);
-      return;
-    }
-    const toInput = document.getElementById('btc-send-to');
-    if (toInput) toInput.value = toAddr;
-    setBtcSendSats(sats);
-    switchTab('btc-send');
-    showBanner(`Prefilled ${sats.toLocaleString()} sats gateway invoice — review fee and confirm Send.`);
-  });
   document.getElementById('ai-key-provider').addEventListener('change', toggleAiCustomUrlsWrap);
   document.getElementById('ai-key-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
       const provider = document.getElementById('ai-key-provider').value;
       const label = document.getElementById('ai-key-label').value.trim();
+      const creditId = provider === 'ppq' ? document.getElementById('ai-key-credit-id').value.trim() : '';
       const apiKey = document.getElementById('ai-key-secret').value.trim();
       const openaiBaseUrl = provider === 'custom' ? document.getElementById('ai-custom-openai-url').value.trim() : '';
       const anthropicBaseUrl = provider === 'custom' ? document.getElementById('ai-custom-anthropic-url').value.trim() : '';
       const geminiBaseUrl = provider === 'custom' ? document.getElementById('ai-custom-gemini-url').value.trim() : '';
-      await bgCall('LSS_UI_AI_SAVE_KEY', {
+      const savedRes = await bgCall('LSS_UI_AI_SAVE_KEY', {
         provider,
         label,
+        creditId,
         apiKey,
         openaiBaseUrl,
         anthropicBaseUrl,
@@ -1309,8 +1473,14 @@ function wireEvents() {
       });
       document.getElementById('ai-key-secret').value = '';
       document.getElementById('ai-key-label').value = '';
+      document.getElementById('ai-key-credit-id').value = '';
       showBanner('AI API key encrypted & saved in local wallet vault!');
       await renderAiView();
+      if (savedRes?.entry?.id) {
+        const sel = document.getElementById('ai-active-account');
+        if (sel) sel.value = savedRes.entry.id;
+        await refreshActiveAiBalance();
+      }
     } catch (err) {
       showBanner(err.message, true);
     }
