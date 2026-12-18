@@ -476,13 +476,13 @@ body.dev-mode #hdr-dev-toggle .dev-dot { background: var(--q-accent); }
 
 .action-dock {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px;
   margin-top: auto;
   padding-top: var(--q-s4);
 }
 
-@media (max-width: 340px) {
+@media (max-width: 520px) {
   .action-dock { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 

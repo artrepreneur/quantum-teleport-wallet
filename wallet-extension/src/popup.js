@@ -368,6 +368,139 @@ function renderBuyView() {
   if (addrEl) addrEl.textContent = cachedAccount.btcSegwitAddress || '--';
 }
 
+function toggleAiCustomUrlsWrap() {
+  const sel = document.getElementById('ai-key-provider');
+  const wrap = document.getElementById('ai-custom-urls-wrap');
+  if (!sel || !wrap) return;
+  wrap.classList.toggle('hidden', sel.value !== 'custom');
+}
+
+async function copyAiSnippet(id, kind, successLabel) {
+  try {
+    const res = await bgCall('LSS_UI_AI_REVEAL_KEY', { id });
+    let text = '';
+    if (kind === 'key') {
+      text = res.entry?.apiKey || '';
+    } else if (kind === 'openai') {
+      text = res.snippets?.openaiEnv || '';
+    } else if (kind === 'claude') {
+      text = res.snippets?.claudeSettingsJson || res.snippets?.claudeCodeEnv || '';
+    } else if (kind === 'antigravity') {
+      text = res.snippets?.antigravityCliEnv || '';
+    }
+    if (!text) {
+      throw new Error(res.snippets?.antigravityNote || 'Snippet unavailable for this provider');
+    }
+    await navigator.clipboard.writeText(text);
+    showBanner(`${successLabel} copied to clipboard!`);
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
+async function renderAiView() {
+  const listEl = document.getElementById('ai-keys-list');
+  const countPill = document.getElementById('ai-vault-count-pill');
+  toggleAiCustomUrlsWrap();
+  if (!listEl) return;
+  if (!cachedAccount) {
+    if (countPill) countPill.textContent = '0 keys';
+    return;
+  }
+  try {
+    const res = await bgCall('LSS_UI_AI_LIST_KEYS');
+    const entries = Array.isArray(res?.entries) ? res.entries : [];
+    if (countPill) {
+      countPill.textContent = `${entries.length} ${entries.length === 1 ? 'key' : 'keys'}`;
+    }
+    if (entries.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'No AI gateway keys stored yet.';
+      listEl.replaceChildren(empty);
+      return;
+    }
+
+    listEl.replaceChildren();
+    for (const item of entries) {
+      const card = document.createElement('div');
+      card.className = 'utxo-item';
+
+      const top = document.createElement('div');
+      top.className = 'utxo-top';
+      const title = document.createElement('strong');
+      title.textContent = item.label || item.providerName || item.provider;
+
+      const keyPill = document.createElement('span');
+      keyPill.className = 'pill pill-net mono';
+      keyPill.textContent = item.maskedKey || '••••';
+      top.append(title, keyPill);
+
+      const sub = document.createElement('div');
+      sub.className = 'muted';
+      sub.textContent = `${item.providerName || item.provider}`;
+
+      const btnRow = document.createElement('div');
+      btnRow.style.display = 'flex';
+      btnRow.style.flexWrap = 'wrap';
+      btnRow.style.gap = '6px';
+      btnRow.style.marginTop = '6px';
+
+      const copyKeyBtn = document.createElement('button');
+      copyKeyBtn.type = 'button';
+      copyKeyBtn.className = 'btn-copy';
+      copyKeyBtn.textContent = 'Copy Key';
+      copyKeyBtn.addEventListener('click', () => copyAiSnippet(item.id, 'key', 'API Key'));
+      btnRow.appendChild(copyKeyBtn);
+
+      if (item.supportsOpenAi) {
+        const openaiBtn = document.createElement('button');
+        openaiBtn.type = 'button';
+        openaiBtn.className = 'btn-copy';
+        openaiBtn.textContent = 'OpenAI Env';
+        openaiBtn.addEventListener('click', () => copyAiSnippet(item.id, 'openai', 'OpenAI Env'));
+        btnRow.appendChild(openaiBtn);
+      }
+      if (item.supportsClaudeCode) {
+        const claudeBtn = document.createElement('button');
+        claudeBtn.type = 'button';
+        claudeBtn.className = 'btn-copy';
+        claudeBtn.textContent = 'Claude Code';
+        claudeBtn.addEventListener('click', () => copyAiSnippet(item.id, 'claude', 'Claude Code JSON'));
+        btnRow.appendChild(claudeBtn);
+      }
+      if (item.supportsAntigravityCli) {
+        const agyBtn = document.createElement('button');
+        agyBtn.type = 'button';
+        agyBtn.className = 'btn-copy';
+        agyBtn.textContent = 'Antigravity CLI';
+        agyBtn.addEventListener('click', () => copyAiSnippet(item.id, 'antigravity', 'Antigravity CLI Env'));
+        btnRow.appendChild(agyBtn);
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn-copy';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        try {
+          await bgCall('LSS_UI_AI_DELETE_KEY', { id: item.id });
+          showBanner('Removed encrypted AI key');
+          await renderAiView();
+        } catch (err) {
+          showBanner(err.message, true);
+        }
+      });
+      btnRow.appendChild(delBtn);
+
+      card.append(top, sub, btnRow);
+      listEl.appendChild(card);
+    }
+  } catch (err) {
+    showBanner(err.message, true);
+  }
+}
+
 function getFriendlyExposureBadge(audit) {
   if (!audit) return { label: 'Not assessed', cls: 'pill-net' };
   if (audit.addressType === 'P2TR') return { label: 'Public key exposed (Taproot)', cls: 'pill-danger' };
@@ -1126,6 +1259,62 @@ function wireEvents() {
   document.getElementById('home-send-btn').addEventListener('click', () => switchTab('btc-send'));
   document.getElementById('home-bridge-btn').addEventListener('click', () => switchTab('bridge'));
   document.getElementById('home-shield-btn').addEventListener('click', () => switchTab('bip360'));
+  document.getElementById('home-ai-btn').addEventListener('click', () => {
+    switchTab('ai');
+    renderAiView();
+  });
+  document.getElementById('ai-back-btn').addEventListener('click', () => switchTab('assets'));
+  for (const aiBtn of document.querySelectorAll('[data-ai-provider-url]')) {
+    aiBtn.addEventListener('click', () => {
+      const targetUrl = aiBtn.dataset.aiProviderUrl || '';
+      if (targetUrl) window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    });
+  }
+  document.getElementById('ai-pay-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const toAddr = String(document.getElementById('ai-pay-addr')?.value || '').trim();
+    const btcNum = Number(document.getElementById('ai-pay-btc')?.value || 0);
+    if (!/^(bc1|1|3|tb1|m|n|2|bcrt1)/i.test(toAddr)) {
+      showBanner('Enter a valid Bitcoin gateway deposit address (bc1 / 1 / 3 / tb1).', true);
+      return;
+    }
+    const sats = Math.round(btcNum * 1e8);
+    if (!Number.isFinite(sats) || sats < 546) {
+      showBanner('Enter a valid BTC invoice amount (at least 546 sats).', true);
+      return;
+    }
+    const toInput = document.getElementById('btc-send-to');
+    if (toInput) toInput.value = toAddr;
+    setBtcSendSats(sats);
+    switchTab('btc-send');
+    showBanner(`Prefilled ${sats.toLocaleString()} sats gateway invoice — review fee and confirm Send.`);
+  });
+  document.getElementById('ai-key-provider').addEventListener('change', toggleAiCustomUrlsWrap);
+  document.getElementById('ai-key-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const provider = document.getElementById('ai-key-provider').value;
+      const label = document.getElementById('ai-key-label').value.trim();
+      const apiKey = document.getElementById('ai-key-secret').value.trim();
+      const openaiBaseUrl = provider === 'custom' ? document.getElementById('ai-custom-openai-url').value.trim() : '';
+      const anthropicBaseUrl = provider === 'custom' ? document.getElementById('ai-custom-anthropic-url').value.trim() : '';
+      const geminiBaseUrl = provider === 'custom' ? document.getElementById('ai-custom-gemini-url').value.trim() : '';
+      await bgCall('LSS_UI_AI_SAVE_KEY', {
+        provider,
+        label,
+        apiKey,
+        openaiBaseUrl,
+        anthropicBaseUrl,
+        geminiBaseUrl,
+      });
+      document.getElementById('ai-key-secret').value = '';
+      document.getElementById('ai-key-label').value = '';
+      showBanner('AI API key encrypted & saved in local wallet vault!');
+      await renderAiView();
+    } catch (err) {
+      showBanner(err.message, true);
+    }
+  });
   document.getElementById('backup-reminder-btn').addEventListener('click', () => switchTab('settings'));
   document.getElementById('asset-row-btc').addEventListener('click', () => {
     activeReceiveType = 'btc';

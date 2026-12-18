@@ -187,6 +187,12 @@
                   </span>
                   <span>Shield</span>
                 </button>
+                <button type="button" class="dock-btn" id="home-ai-btn">
+                  <span class="dock-ico" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 5.3L19.5 10l-5.3 2.2L12 17.5l-2.2-5.3L4.5 10l5.3-1.7z"/></svg>
+                  </span>
+                  <span>AI</span>
+                </button>
               </div>
             </div>
 
@@ -403,6 +409,87 @@
 
             <div class="callout-mini" style="margin-top:10px;">
               Purchases are processed directly by your chosen provider and delivered straight to your local SegWit address. Zero payment data or custody touches Quantum Teleport.
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2C: AI CREDITS (BTC -> OPENAI, CLAUDE & ANTIGRAVITY CLI) -->
+        <div class="tab-page" id="page-ai">
+          <div class="card">
+            <div class="card-title-row">
+              <button type="button" class="btn-copy" id="ai-back-btn">&larr; Assets</button>
+              <span class="card-title-center">AI Token Credits</span>
+              <span class="pill pill-ok">Zero Custody</span>
+            </div>
+            <p class="muted" style="margin:0 0 10px;">
+              Fund OpenAI, Anthropic Claude / Claude Code, and Antigravity CLI with Bitcoin via zero-custody partner gateways&mdash;no credit card required.
+            </p>
+            <div class="row-2" style="gap:8px; margin-bottom:10px;">
+              <button type="button" class="btn btn-secondary btn-sm" id="ai-open-nanogpt-btn" data-ai-provider-url="https://nano-gpt.com/">NanoGPT (BTC) &#8599;</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="ai-open-ppq-btn" data-ai-provider-url="https://ppq.ai/">PPQ.ai (BTC) &#8599;</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="ai-open-aistudio-btn" data-ai-provider-url="https://aistudio.google.com/apikey">AI Studio (Antigravity) &#8599;</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="ai-open-guide-btn" data-ai-provider-url="https://teleporter.finance/ai/">Setup Guide &#8599;</button>
+            </div>
+
+            <div style="border-top:1px solid var(--q-border); padding-top:10px;">
+              <div class="eyebrow" style="margin-bottom:6px;">Pay Gateway BTC Invoice</div>
+              <form id="ai-pay-form" class="stack-form">
+                <label class="field-label">Gateway BTC Deposit Address
+                  <input type="text" id="ai-pay-addr" placeholder="Paste NanoGPT / PPQ.ai BTC address (bc1q... / 1... / 3...)" required />
+                </label>
+                <label class="field-label">Invoice Amount (BTC)
+                  <input type="number" id="ai-pay-btc" step="any" min="0.00001" placeholder="0.00025" required />
+                </label>
+                <button type="submit" class="btn btn-primary btn-sm" id="ai-pay-prefill-btn">Prefill BTC Send &rarr;</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>Encrypted AI Key Vault</span>
+              <span class="pill pill-net" id="ai-vault-count-pill">0 keys</span>
+            </div>
+            <p class="muted" style="margin:0 0 8px;">
+              Saved API keys are AES-256-GCM encrypted using a key derived from your local wallet seed and never leave this device.
+            </p>
+            <form id="ai-key-form" class="stack-form">
+              <div class="row-2">
+                <label class="field-label">Provider
+                  <select id="ai-key-provider">
+                    <option value="nanogpt">NanoGPT (OpenAI + Claude)</option>
+                    <option value="ppq">PPQ.ai (OpenAI + Claude)</option>
+                    <option value="google-aistudio">Google AI Studio (Antigravity BYOK)</option>
+                    <option value="custom">Custom Gateway (incl. Antigravity CLI)</option>
+                  </select>
+                </label>
+                <label class="field-label">Label
+                  <input type="text" id="ai-key-label" maxlength="60" placeholder="e.g. Claude Code / Codex" />
+                </label>
+              </div>
+              <label class="field-label">API Key
+                <input type="password" id="ai-key-secret" autocomplete="off" placeholder="sk-... or AIza..." required />
+              </label>
+              <div id="ai-custom-urls-wrap" class="stack-form hidden">
+                <label class="field-label">OpenAI Base URL (optional)
+                  <input type="url" id="ai-custom-openai-url" placeholder="https://gateway.example.com/v1" />
+                </label>
+                <label class="field-label">Anthropic / Claude Base URL (optional)
+                  <input type="url" id="ai-custom-anthropic-url" placeholder="https://gateway.example.com" />
+                </label>
+                <label class="field-label">Antigravity CLI GOOGLE_GEMINI_BASE_URL (optional)
+                  <input type="url" id="ai-custom-gemini-url" placeholder="https://gateway.example.com/gemini" />
+                </label>
+              </div>
+              <button type="submit" class="btn btn-secondary btn-sm" id="ai-key-save-btn">Encrypt &amp; Save Key Locally</button>
+            </form>
+
+            <div id="ai-keys-list" class="utxo-list" style="margin-top:10px;">
+              <div class="muted">No AI gateway keys stored yet.</div>
+            </div>
+
+            <div class="callout-mini" style="margin-top:10px;">
+              <strong>Antigravity note:</strong> Antigravity Desktop App BYOK supports personal Google AI Studio keys only; Antigravity CLI (<code>agy</code>) also accepts custom Gemini-compatible proxies via <code>GOOGLE_GEMINI_BASE_URL</code>.
             </div>
           </div>
         </div>

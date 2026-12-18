@@ -28,6 +28,7 @@ import {
   VAULT_MIN_PASSWORD_LEN,
   VAULT_PBKDF2_ITERATIONS,
   decryptVault,
+  deriveMasterSeed,
   deriveWalletStateFromMnemonic,
   encryptVault,
   generateMnemonic12,
@@ -35,9 +36,18 @@ import {
   resolveVaultIterations,
   signPqMessageWithVault,
 } from './crypto/vault.js';
+import {
+  AI_CREDIT_PROVIDERS,
+  buildAiToolSnippets,
+  decryptAiVault,
+  encryptAiVault,
+  maskApiKey,
+  normalizeAiKeyEntry,
+} from './crypto/ai_credits.js';
 
 export const STORAGE_KEY_VAULT = 'qt_wallet_vault_v1';
 export const LEGACY_STORAGE_KEY_VAULT = 'lss_pq_wallet_vault_v1';
+export const STORAGE_KEY_AI_VAULT = 'qt_wallet_ai_vault_v1';
 export const STORAGE_KEY_SETTINGS = 'qt_wallet_settings_v1';
 export const LEGACY_STORAGE_KEY_SETTINGS = 'lss_pq_wallet_settings_v1';
 export const STORAGE_KEY_SESSION = 'qt_wallet_session_unlocked_v1';
@@ -118,6 +128,43 @@ export function createWalletController({
   async function saveSettings(next) {
     await storage.setLocal(STORAGE_KEY_SETTINGS, next);
     return next;
+  }
+
+  async function loadDecryptedAiEntries(wallet) {
+    if (!wallet || !wallet.mnemonic) throw new Error('Wallet locked');
+    const encBlob = await storage.getLocal(STORAGE_KEY_AI_VAULT);
+    if (!encBlob) return [];
+    const masterSeed = deriveMasterSeed(wallet.mnemonic);
+    return decryptAiVault(encBlob, masterSeed);
+  }
+
+  async function saveEncryptedAiEntries(wallet, entries) {
+    if (!wallet || !wallet.mnemonic) throw new Error('Wallet locked');
+    if (entries.length > 30) {
+      throw new Error('Maximum of 30 stored AI gateway keys reached');
+    }
+    const masterSeed = deriveMasterSeed(wallet.mnemonic);
+    const encBlob = await encryptAiVault(entries, masterSeed);
+    await storage.setLocal(STORAGE_KEY_AI_VAULT, encBlob);
+  }
+
+  function maskAiEntry(entry) {
+    const snippets = buildAiToolSnippets(entry);
+    return {
+      id: entry.id,
+      provider: entry.provider,
+      providerName: entry.providerName || AI_CREDIT_PROVIDERS[entry.provider]?.name || entry.provider,
+      label: entry.label,
+      maskedKey: maskApiKey(entry.apiKey),
+      openaiBaseUrl: entry.openaiBaseUrl || '',
+      anthropicBaseUrl: entry.anthropicBaseUrl || '',
+      geminiBaseUrl: entry.geminiBaseUrl || '',
+      updatedAt: entry.updatedAt || '',
+      supportsOpenAi: Boolean(snippets.openaiEnv),
+      supportsClaudeCode: Boolean(snippets.claudeCodeEnv),
+      supportsAntigravityCli: Boolean(snippets.antigravityCliEnv),
+      antigravityNote: snippets.antigravityNote,
+    };
   }
 
   async function touchActivity() {
@@ -648,11 +695,20 @@ export function createWalletController({
         const vaultKdfIterations = vaultBlob ? resolveVaultIterations(vaultBlob) : VAULT_PBKDF2_ITERATIONS;
         const vaultNeedsUpgrade = Boolean(vaultBlob && vaultKdfIterations < VAULT_PBKDF2_ITERATIONS);
         const chainSnapshot = wallet ? await fetchChainSnapshot(settings, wallet) : null;
+        let aiKeyCount = 0;
+        if (wallet) {
+          try {
+            aiKeyCount = (await loadDecryptedAiEntries(wallet)).length;
+          } catch (_) {
+            aiKeyCount = 0;
+          }
+        }
         return {
           hasVault,
           unlocked: Boolean(wallet),
           vaultKdfIterations,
           vaultNeedsUpgrade,
+          aiKeyCount,
           account: publicAccountView(wallet, settings),
           settings,
           chainSnapshot,
@@ -1244,9 +1300,74 @@ export function createWalletController({
         return { mnemonic: plain.mnemonic, seedBackedUp: settings.seedBackedUp };
       }
 
+      case 'LSS_UI_AI_LIST_KEYS': {
+        if (!wallet) throw new Error('Wallet locked');
+        const entries = await loadDecryptedAiEntries(wallet);
+        return {
+          entries: entries.map(maskAiEntry),
+          providers: AI_CREDIT_PROVIDERS,
+        };
+      }
+
+      case 'LSS_UI_AI_SAVE_KEY': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const normalized = normalizeAiKeyEntry({
+          id: msg.id,
+          provider: msg.provider,
+          label: msg.label,
+          apiKey: msg.apiKey,
+          openaiBaseUrl: msg.openaiBaseUrl,
+          anthropicBaseUrl: msg.anthropicBaseUrl,
+          geminiBaseUrl: msg.geminiBaseUrl,
+          updatedAt: new Date(Number(nowFn())).toISOString(),
+        });
+        const entries = await loadDecryptedAiEntries(wallet);
+        const idx = entries.findIndex((e) => e.id === normalized.id);
+        if (idx >= 0) {
+          entries[idx] = normalized;
+        } else {
+          entries.unshift(normalized);
+        }
+        await saveEncryptedAiEntries(wallet, entries);
+        await notifyChange();
+        return {
+          entry: maskAiEntry(normalized),
+          entries: entries.map(maskAiEntry),
+        };
+      }
+
+      case 'LSS_UI_AI_REVEAL_KEY': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const targetId = String(msg.id || '').trim();
+        const entries = await loadDecryptedAiEntries(wallet);
+        const found = entries.find((e) => e.id === targetId);
+        if (!found) throw new Error('AI gateway key not found');
+        return {
+          entry: found,
+          snippets: buildAiToolSnippets(found),
+        };
+      }
+
+      case 'LSS_UI_AI_DELETE_KEY': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const targetId = String(msg.id || '').trim();
+        const entries = await loadDecryptedAiEntries(wallet);
+        const nextEntries = entries.filter((e) => e.id !== targetId);
+        if (nextEntries.length === entries.length) {
+          throw new Error('AI gateway key not found');
+        }
+        await saveEncryptedAiEntries(wallet, nextEntries);
+        await notifyChange();
+        return { entries: nextEntries.map(maskAiEntry) };
+      }
+
       case 'LSS_UI_RESET_VAULT': {
         await storage.setLocal(STORAGE_KEY_VAULT, null);
         await storage.setLocal(LEGACY_STORAGE_KEY_VAULT, null);
+        await storage.setLocal(STORAGE_KEY_AI_VAULT, null);
         await setSessionWallet(null);
         settings.btcIndex = 0;
         settings.changeIndex = 0;
