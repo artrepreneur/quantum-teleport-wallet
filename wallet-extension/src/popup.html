@@ -99,7 +99,10 @@
         <div class="card center-card">
           <div class="w-logo big" aria-hidden="true">QT</div>
           <h2>Welcome Back</h2>
-          <p class="muted" style="margin-bottom:14px;">Enter your password to unlock your self-custodial Bitcoin &amp; Quantum Chain wallet.</p>
+          <p class="muted" style="margin-bottom:14px;">Enter your password or device passkey to unlock your self-custodial Bitcoin &amp; Quantum Chain wallet.</p>
+          <button type="button" class="btn btn-primary hidden" id="unlock-passkey-btn" style="width:100%; margin-bottom:10px;">
+            Unlock with Passkey (Touch ID / Hello)
+          </button>
           <form id="unlock-form" class="stack-form">
             <input type="password" id="unlock-password" placeholder="Enter Vault Password" required />
             <button type="submit" class="btn btn-primary">Unlock Wallet</button>
@@ -129,6 +132,7 @@
             Non-custodial local signature (Bitcoin L1 SegWit / NIST FIPS 205 SLH-DSA-SHA2-128s).
           </div>
           <div id="app-locked-box" class="hidden">
+            <button type="button" class="btn btn-primary btn-sm hidden" id="app-unlock-passkey-btn" style="width:100%; margin-bottom:8px;">Unlock with Passkey</button>
             <label class="field-label">Unlock Wallet to Approve
               <input type="password" id="app-unlock-pw" placeholder="Vault Password" />
             </label>
@@ -413,20 +417,20 @@
           </div>
         </div>
 
-        <!-- TAB 2C: AI CREDITS (BUY BTC INVOICE, BALANCE & LIVE AI QUERY) -->
+        <!-- TAB 2C: AI CREDITS (API KEY, MULTI-CHAIN TOP-UP & MULTI-TURN CHAT STUDIO) -->
         <div class="tab-page" id="page-ai">
-          <!-- 1. LIVE BALANCE & ACTIVE ACCOUNT -->
+          <!-- 1. LIVE BALANCE & YOUR AI API KEY -->
           <div class="card">
             <div class="card-title-row">
               <button type="button" class="btn-copy" id="ai-back-btn">&larr; Assets</button>
-              <span class="card-title-center">AI Token Credits</span>
+              <span class="card-title-center">AI Token Credits &amp; API</span>
               <span class="pill pill-ok" id="ai-balance-pill">$0.00 USD</span>
             </div>
 
             <div class="row-2" style="margin-bottom:8px;">
               <label class="field-label">Active AI Account
                 <select id="ai-active-account">
-                  <option value="">Auto-create PPQ.ai on invoice</option>
+                  <option value="">No AI key yet — click Get Instant Key</option>
                 </select>
               </label>
               <div style="display:flex;align-items:flex-end;gap:6px;">
@@ -434,29 +438,72 @@
               </div>
             </div>
 
-            <!-- 2. BUY AI CREDITS WITH BTC -->
-            <div style="border-top:1px solid var(--q-border); padding-top:10px;">
-              <div class="row-between" style="margin-bottom:6px;">
-                <span class="eyebrow">Buy Credits with Bitcoin</span>
-                <span class="muted">Min $10 (PPQ.ai Instant)</span>
+            <button type="button" class="btn btn-primary btn-sm" id="ai-instant-key-btn" style="width:100%; margin-bottom:8px;">
+              Get Instant API Key (PPQ.ai &mdash; No Signup)
+            </button>
+
+            <div id="ai-active-key-bar" class="ai-key-box hidden">
+              <div class="row-between">
+                <span class="eyebrow">Your AI API Key</span>
+                <span class="muted mono" id="ai-active-base-url">https://api.ppq.ai/v1</span>
               </div>
-              <div class="tab-mini seg-4" id="ai-usd-presets" style="margin-bottom:8px;">
-                <button type="button" class="tab-mini-btn ai-usd-preset" data-usd="10">$10</button>
-                <button type="button" class="tab-mini-btn active ai-usd-preset" data-usd="25">$25</button>
-                <button type="button" class="tab-mini-btn ai-usd-preset" data-usd="50">$50</button>
-                <button type="button" class="tab-mini-btn ai-usd-preset" data-usd="100">$100</button>
-              </div>
-              <div class="inline-input-btn">
-                <input type="number" id="ai-buy-usd" min="10" max="10000" step="1" value="25" aria-label="USD Top-Up Amount" />
-                <button type="button" class="btn btn-primary btn-sm" id="ai-create-invoice-btn">Create BTC Invoice</button>
+              <div class="mono" id="ai-active-key-val" style="word-break:break-all; font-size:12px;">sk-••••</div>
+              <div class="inline-actions" style="flex-wrap:wrap; gap:6px;">
+                <button type="button" class="btn-copy" id="ai-active-key-toggle-btn">Show Key</button>
+                <button type="button" class="btn-copy" id="ai-active-key-copy-btn">Copy API Key</button>
+                <button type="button" class="btn-copy" id="ai-active-url-copy-btn">Copy Base URL</button>
+                <button type="button" class="btn-copy" id="ai-active-env-copy-btn">Copy CLI Env</button>
               </div>
             </div>
+          </div>
+
+          <!-- 2. BUY AI CREDITS WITH BTC, LIGHTNING, SOL OR ETH -->
+          <div class="card">
+            <div class="card-title-row">
+              <span>Fund AI Balance</span>
+              <span class="pill pill-net" id="ai-pay-rail-pill">Bitcoin L1</span>
+            </div>
+
+            <div class="row-2" style="margin-bottom:8px;">
+              <label class="field-label">Pay With Asset
+                <select id="ai-pay-rail">
+                  <option value="btc">Bitcoin L1 (BTC &middot; $10 min)</option>
+                  <option value="btc-lightning">Bitcoin Lightning ($1 min)</option>
+                  <option value="sol">Solana (SOL &middot; $12 min)</option>
+                  <option value="sol-usdc">Solana (USDC &middot; $12 min)</option>
+                  <option value="eth">Ethereum (ETH &middot; $12 min)</option>
+                  <option value="eth-usdc">Ethereum (USDC &middot; $12 min)</option>
+                  <option value="base-eth">Base (ETH &middot; $12 min)</option>
+                  <option value="base-usdc">Base (USDC &middot; $12 min)</option>
+                </select>
+              </label>
+              <label class="field-label">Amount (USD)
+                <input type="number" id="ai-buy-usd" min="1" max="10000" step="1" value="25" aria-label="USD Top-Up Amount" />
+              </label>
+            </div>
+
+            <div id="ai-pay-refund-wrap" class="hidden" style="margin-bottom:8px;">
+              <label class="field-label">Your Refund Address (SOL or 0x EVM for route safety)
+                <input type="text" id="ai-pay-refund-addr" class="mono" placeholder="Your Solana or 0x address" autocomplete="off" />
+              </label>
+            </div>
+
+            <div class="tab-mini seg-4" id="ai-usd-presets" style="margin-bottom:8px;">
+              <button type="button" class="tab-mini-btn ai-usd-preset" data-usd="5" id="ai-preset-5">$5</button>
+              <button type="button" class="tab-mini-btn ai-usd-preset" data-usd="10">$10</button>
+              <button type="button" class="tab-mini-btn active ai-usd-preset" data-usd="25">$25</button>
+              <button type="button" class="tab-mini-btn ai-usd-preset" data-usd="50">$50</button>
+              <button type="button" class="tab-mini-btn ai-usd-preset" data-usd="100">$100</button>
+            </div>
+
+            <button type="button" class="btn btn-primary btn-sm" id="ai-create-invoice-btn" style="width:100%;">Create Deposit Invoice</button>
 
             <div id="ai-invoice-card" class="confirm-card hidden" style="margin-top:10px;">
               <div class="card-title-row" style="margin-bottom:4px;">
-                <strong class="status-confirmed-title" id="ai-inv-btc-due">-- BTC</strong>
+                <strong class="status-confirmed-title" id="ai-inv-btc-due">--</strong>
                 <span class="pill pill-warn" id="ai-inv-status-pill">Unpaid</span>
               </div>
+              <div class="muted" id="ai-inv-route-note" style="margin-bottom:4px;"></div>
               <div class="mono muted" id="ai-inv-addr" style="margin-bottom:8px;word-break:break-all;">--</div>
               <div class="btn-pair">
                 <button type="button" class="btn btn-primary btn-sm" id="ai-inv-prefill-send-btn">Pay in Send Tab &rarr;</button>
@@ -464,42 +511,82 @@
               </div>
               <div class="inline-actions" style="margin-top:6px;">
                 <button type="button" class="btn-copy" id="ai-inv-copy-addr-btn">Copy Address</button>
+                <button type="button" class="btn-copy" id="ai-inv-copy-amt-btn">Copy Exact Amount</button>
                 <button type="button" class="btn-copy hidden" id="ai-inv-qr-btn">Hosted QR &#8599;</button>
               </div>
             </div>
           </div>
 
-          <!-- 3. ASK AI LIVE -->
+          <!-- 3. MULTI-TURN AI CHAT STUDIO (380+ MODELS) -->
           <div class="card">
             <div class="card-title-row">
-              <span>Ask AI (Claude, GPT &amp; Gemini)</span>
+              <span>AI Studio (All Providers &amp; Models)</span>
               <span class="pill pill-net" id="ai-query-usage-pill">Ready</span>
             </div>
-            <form id="ai-query-form" class="stack-form">
-              <label class="field-label">Model
-                <select id="ai-query-model">
-                  <option value="anthropic/claude-sonnet-5.5">Anthropic &bull; Claude Sonnet 5.5</option>
-                  <option value="anthropic/claude-opus-5.5">Anthropic &bull; Claude Opus 5.5</option>
-                  <option value="openai/gpt-5.6-sol">OpenAI &bull; GPT-5.6 Sol</option>
-                  <option value="openai/gpt-5.3-codex">OpenAI &bull; GPT-5.3 Codex</option>
-                  <option value="google/gemini-3.8-flash">Google &bull; Gemini 3.8 Flash</option>
+
+            <div class="row-2" style="margin-bottom:6px;">
+              <label class="field-label">AI Provider
+                <select id="ai-query-provider">
+                  <option value="ALL">All Providers</option>
+                  <option value="Anthropic">Anthropic</option>
+                  <option value="OpenAI">OpenAI</option>
+                  <option value="Google">Google</option>
                 </select>
               </label>
-              <label class="field-label">Prompt
-                <textarea id="ai-query-prompt" rows="3" placeholder="Ask any question using your funded credits..." required></textarea>
+              <label class="field-label">Search Models
+                <input type="search" id="ai-query-model-search" placeholder="e.g. claude, gpt, gemini..." />
               </label>
-              <button type="submit" class="btn btn-primary btn-sm" id="ai-query-submit-btn">Ask AI &rarr;</button>
-            </form>
-            <div class="receive-addr-box" style="margin-top:8px;">
-              <div id="ai-query-output" style="white-space:pre-wrap;font-size:12.5px;line-height:1.45;text-align:left;">Responses appear here using your encrypted local API key.</div>
             </div>
+
+            <label class="field-label" style="margin-bottom:4px;">Selected Model
+              <select id="ai-query-model">
+                <option value="anthropic/claude-sonnet-5.5">Anthropic &bull; Claude Sonnet 5.5</option>
+                <option value="anthropic/claude-opus-5.5">Anthropic &bull; Claude Opus 5.5</option>
+                <option value="openai/gpt-5.6-sol">OpenAI &bull; GPT-5.6 Sol</option>
+                <option value="openai/gpt-5.3-codex">OpenAI &bull; GPT-5.3 Codex</option>
+                <option value="google/gemini-3.8-flash">Google &bull; Gemini 3.8 Flash</option>
+              </select>
+            </label>
+            <div class="muted mono" id="ai-query-model-meta" style="margin-bottom:8px;">Loading live model catalog...</div>
+
+            <details class="adv-details" style="margin-bottom:8px;">
+              <summary>System Prompt &amp; Parameters</summary>
+              <div class="stack-form" style="margin-top:6px;">
+                <label class="field-label">System Prompt (optional)
+                  <input type="text" id="ai-query-system" placeholder="e.g. Be concise and output TypeScript..." />
+                </label>
+                <div class="row-2">
+                  <label class="field-label">Temperature (0 - 2)
+                    <input type="number" id="ai-query-temp" min="0" max="2" step="0.1" value="0.7" />
+                  </label>
+                  <label class="field-label">Max Tokens
+                    <input type="number" id="ai-query-max-tokens" min="64" max="8192" step="64" value="1024" />
+                  </label>
+                </div>
+              </div>
+            </details>
+
+            <div id="ai-chat-thread" class="ai-chat-thread" style="margin-bottom:8px;">
+              <div class="muted">Select any provider &amp; model above and ask a question. Multi-turn context stays in this thread.</div>
+            </div>
+            <div class="inline-actions" style="margin-bottom:8px;">
+              <button type="button" class="btn-copy" id="ai-chat-copy-btn">Copy Last Reply</button>
+              <button type="button" class="btn-copy" id="ai-chat-clear-btn">Clear Chat</button>
+            </div>
+
+            <form id="ai-query-form" class="stack-form">
+              <label class="field-label">Message
+                <textarea id="ai-query-prompt" rows="3" placeholder="Message selected AI model (multi-turn conversation)..." required></textarea>
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm" id="ai-query-submit-btn">Send Message &rarr;</button>
+            </form>
           </div>
 
-          <!-- 4. ENCRYPTED API KEYS & DEVELOPER CLI SETUP -->
+          <!-- 4. ENCRYPTED API KEYS, SCOPED SUB-KEYS & DEVELOPER CLI SETUP -->
           <div class="card">
             <details id="ai-keys-details">
               <summary style="cursor:pointer;font-weight:600;display:flex;justify-content:space-between;align-items:center;">
-                <span>Saved API Keys &amp; CLI Setup</span>
+                <span>Saved API Keys, Scoped Keys &amp; CLI Setup</span>
                 <span class="pill pill-net" id="ai-vault-count-pill">0 keys</span>
               </summary>
               <div style="margin-top:10px;">
@@ -507,8 +594,21 @@
                   <button type="button" class="btn btn-secondary btn-sm" id="ai-open-ppq-btn" data-ai-provider-url="https://ppq.ai/">PPQ.ai &#8599;</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="ai-open-nanogpt-btn" data-ai-provider-url="https://nano-gpt.com/">NanoGPT &#8599;</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="ai-open-aistudio-btn" data-ai-provider-url="https://aistudio.google.com/apikey">AI Studio &#8599;</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="ai-open-guide-btn" data-ai-provider-url="https://teleporter.finance/ai/">Web App &#8599;</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="ai-open-guide-btn" data-ai-provider-url="https://teleporter.finance/ai/">Web Studio &#8599;</button>
                 </div>
+
+                <form id="ai-scoped-key-form" class="stack-form hidden" style="margin-bottom:10px; padding-bottom:10px; border-bottom:1px solid var(--q-border);">
+                  <div class="eyebrow">Create Spending-Capped Sub-Key (PPQ Credit ID)</div>
+                  <div class="row-2">
+                    <label class="field-label">Key Name
+                      <input type="text" id="ai-scoped-key-name" maxlength="60" placeholder="e.g. Claude Code CLI" required />
+                    </label>
+                    <label class="field-label">USD Limit (optional)
+                      <input type="number" id="ai-scoped-key-limit" min="1" step="1" placeholder="10" />
+                    </label>
+                  </div>
+                  <button type="submit" class="btn btn-secondary btn-sm" id="ai-scoped-key-submit-btn">Generate Scoped Sub-Key</button>
+                </form>
 
                 <form id="ai-key-form" class="stack-form">
                   <div class="row-2">
@@ -1034,6 +1134,23 @@
             <div id="settings-origins-list" class="utxo-list">
               <div class="muted">No sites connected yet.</div>
             </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>Passkey / Biometric Unlock</span>
+              <span class="pill pill-net" id="settings-passkey-pill">Not Set</span>
+            </div>
+            <p class="muted" id="settings-passkey-desc" style="margin:0 0 8px;">
+              Enroll Touch ID, Face ID, or Windows Hello (WebAuthn PRF) as a fast alternative to your vault password. Your password and 12-word recovery phrase remain valid anytime.
+            </p>
+            <form id="passkey-enroll-form" class="inline-input-btn">
+              <input type="password" id="passkey-enroll-pw" autocomplete="current-password" placeholder="Enter Vault Password" required />
+              <button type="submit" class="btn btn-primary btn-sm" id="passkey-enroll-btn">Enable Passkey</button>
+            </form>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="passkey-disable-btn" style="width:100%; margin-top:8px;">
+              Disable Passkey Unlock
+            </button>
           </div>
 
           <div class="card">

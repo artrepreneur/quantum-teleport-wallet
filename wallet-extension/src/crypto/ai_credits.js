@@ -13,12 +13,23 @@ import {
 export const NANOGPT_REFERRAL_CODE = '';
 
 export const AI_PLAYGROUND_MODELS = Object.freeze([
-  Object.freeze({ id: 'anthropic/claude-sonnet-5.5', label: 'Anthropic • Claude Sonnet 5.5' }),
-  Object.freeze({ id: 'anthropic/claude-opus-5.5', label: 'Anthropic • Claude Opus 5.5' }),
-  Object.freeze({ id: 'openai/gpt-5.6-sol', label: 'OpenAI • GPT-5.6 Sol' }),
-  Object.freeze({ id: 'openai/gpt-5.3-codex', label: 'OpenAI • GPT-5.3 Codex' }),
-  Object.freeze({ id: 'google/gemini-3.8-flash', label: 'Google • Gemini 3.8 Flash' }),
+  Object.freeze({ id: 'anthropic/claude-sonnet-5.5', name: 'Claude Sonnet 5.5', label: 'Anthropic • Claude Sonnet 5.5', owner: 'Anthropic', type: 'chat', contextLength: 200000, inputPer1M: null, outputPer1M: null }),
+  Object.freeze({ id: 'anthropic/claude-opus-5.5', name: 'Claude Opus 5.5', label: 'Anthropic • Claude Opus 5.5', owner: 'Anthropic', type: 'chat', contextLength: 200000, inputPer1M: null, outputPer1M: null }),
+  Object.freeze({ id: 'openai/gpt-5.6-sol', name: 'GPT-5.6 Sol', label: 'OpenAI • GPT-5.6 Sol', owner: 'OpenAI', type: 'chat', contextLength: 1050000, inputPer1M: null, outputPer1M: null }),
+  Object.freeze({ id: 'openai/gpt-5.3-codex', name: 'GPT-5.3 Codex', label: 'OpenAI • GPT-5.3 Codex', owner: 'OpenAI', type: 'chat', contextLength: 400000, inputPer1M: null, outputPer1M: null }),
+  Object.freeze({ id: 'google/gemini-3.8-flash', name: 'Gemini 3.8 Flash', label: 'Google • Gemini 3.8 Flash', owner: 'Google', type: 'chat', contextLength: 1048576, inputPer1M: null, outputPer1M: null }),
 ]);
+
+export const AI_FUNDING_RAILS = Object.freeze({
+  btc: Object.freeze({ id: 'btc', label: 'Bitcoin L1 (BTC)', symbol: 'BTC', kind: 'btc', minUsd: 10, maxUsd: 10000, originAsset: 'nep141:btc.omft.near', addrKind: 'btc' }),
+  'btc-lightning': Object.freeze({ id: 'btc-lightning', label: 'Bitcoin Lightning ($1+)', symbol: 'BTC-LN', kind: 'lightning', minUsd: 1, maxUsd: 1000, originAsset: 'btc-lightning', addrKind: 'lightning' }),
+  sol: Object.freeze({ id: 'sol', label: 'Solana (SOL)', symbol: 'SOL', kind: 'near-1click', minUsd: 12, maxUsd: 10000, originAsset: 'nep141:sol.omft.near', addrKind: 'solana' }),
+  'sol-usdc': Object.freeze({ id: 'sol-usdc', label: 'Solana (USDC)', symbol: 'USDC (SOL)', kind: 'near-1click', minUsd: 12, maxUsd: 10000, originAsset: 'nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near', addrKind: 'solana', decimals: 6 }),
+  eth: Object.freeze({ id: 'eth', label: 'Ethereum (ETH)', symbol: 'ETH', kind: 'near-1click', minUsd: 12, maxUsd: 10000, originAsset: 'nep141:eth.omft.near', addrKind: 'evm', chainId: '0x1', decimals: 18 }),
+  'eth-usdc': Object.freeze({ id: 'eth-usdc', label: 'Ethereum (USDC)', symbol: 'USDC (ETH)', kind: 'near-1click', minUsd: 12, maxUsd: 10000, originAsset: 'nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near', addrKind: 'evm', chainId: '0x1', decimals: 6, erc20Address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' }),
+  'base-eth': Object.freeze({ id: 'base-eth', label: 'Base (ETH)', symbol: 'ETH (Base)', kind: 'near-1click', minUsd: 12, maxUsd: 10000, originAsset: 'nep141:base.omft.near', addrKind: 'evm', chainId: '0x2105', decimals: 18 }),
+  'base-usdc': Object.freeze({ id: 'base-usdc', label: 'Base (USDC)', symbol: 'USDC (Base)', kind: 'near-1click', minUsd: 12, maxUsd: 10000, originAsset: 'nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near', addrKind: 'evm', chainId: '0x2105', decimals: 6, erc20Address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' }),
+});
 
 export const AI_CREDIT_PROVIDERS = Object.freeze({
   nanogpt: Object.freeze({
@@ -302,7 +313,200 @@ export async function createPpqBtcTopupInvoice({ apiKey, amountUsd }, fetchImpl 
     amountSats: Math.round(cryptoAmountDue * 1e8),
     checkoutUrl: String(data.checkout_url || ''),
     expiresAt: Number(data.expires_at || 0),
+    rail: 'btc',
     paid: false,
+  };
+}
+
+export async function createPpqLightningTopupInvoice({ apiKey, amountUsd }, fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch API unavailable');
+  const amt = Number(amountUsd || 0);
+  if (!Number.isFinite(amt) || amt < 1 || amt > 1000) {
+    throw new Error('PPQ.ai Lightning top-up amount must be between $1 and $1,000 USD');
+  }
+  const resp = await fetchImpl('https://api.ppq.ai/topup/create/btc-lightning', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${String(apiKey || '').trim()}`,
+    },
+    body: JSON.stringify({ amount: amt, currency: 'USD' }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.lightning_invoice || !data.crypto_amount_due) {
+    throw new Error(data.error || data.message || `Failed to create Lightning top-up invoice (${resp.status})`);
+  }
+  const cryptoAmountDue = Number(data.crypto_amount_due);
+  return {
+    invoiceId: String(data.invoice_id || ''),
+    amountUsd: Number(data.amount || amt),
+    currency: String(data.currency || 'USD'),
+    paymentAddress: '',
+    lightningInvoice: String(data.lightning_invoice).trim(),
+    cryptoAmountDue,
+    amountSats: Math.round(cryptoAmountDue * 1e8),
+    checkoutUrl: String(data.checkout_url || ''),
+    expiresAt: Number(data.expires_at || 0),
+    rail: 'btc-lightning',
+    paid: false,
+  };
+}
+
+export async function createCrossChainAiFundingQuote(
+  {
+    originAsset,
+    amountSats,
+    btcPaymentAddress,
+    refundTo,
+    slippageTolerance = 100,
+    dry = false,
+    proxyUrl = 'https://teleporter.finance/api/ai/funding-quote',
+  },
+  fetchImpl = globalThis.fetch
+) {
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch API unavailable');
+  const sats = Math.floor(Number(amountSats || 0));
+  if (!Number.isFinite(sats) || sats < 10000) {
+    throw new Error('Cross-chain funding swap requires at least 10,000 sats ($12+ recommended)');
+  }
+  if (!String(btcPaymentAddress || '').trim()) {
+    throw new Error('BTC invoice payment address required');
+  }
+  if (!String(refundTo || '').trim()) {
+    throw new Error('Origin chain refund address required');
+  }
+  const resp = await fetchImpl(proxyUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      dry: Boolean(dry),
+      originAsset: String(originAsset || '').trim(),
+      amount: String(sats),
+      recipient: String(btcPaymentAddress).trim(),
+      refundTo: String(refundTo).trim(),
+      slippageTolerance: Number(slippageTolerance || 100),
+    }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data?.quote) {
+    throw new Error(data.error || data.message || `Cross-chain funding quote failed (${resp.status})`);
+  }
+  const q = data.quote;
+  return {
+    depositAddress: String(q.depositAddress || '').trim(),
+    amountIn: String(q.amountIn || ''),
+    amountInFormatted: String(q.amountInFormatted || ''),
+    amountInUsd: String(q.amountInUsd || ''),
+    amountOut: String(q.amountOut || ''),
+    amountOutFormatted: String(q.amountOutFormatted || ''),
+    amountOutUsd: String(q.amountOutUsd || ''),
+    timeEstimateSec: Number(q.timeEstimate || 0),
+    deadline: String(q.deadline || ''),
+    originAsset: String(originAsset || '').trim(),
+    btcPaymentAddress: String(btcPaymentAddress || '').trim(),
+  };
+}
+
+function inferModelOwner(m) {
+  const explicit = String(m?.owned_by || '').trim();
+  if (explicit && explicit.toLowerCase() !== 'unknown') {
+    return explicit;
+  }
+  const prefix = String(m?.id || '').split('/')[0] || '';
+  if (!prefix) return 'Other';
+  return prefix.charAt(0).toUpperCase() + prefix.slice(1);
+}
+
+export async function fetchAiModelCatalog(providerId = 'ppq', fetchImpl = globalThis.fetch) {
+  const prov = String(providerId || 'ppq').trim().toLowerCase();
+  const fallback = {
+    provider: prov,
+    live: false,
+    models: AI_PLAYGROUND_MODELS.slice(),
+    owners: ['Anthropic', 'OpenAI', 'Google'],
+  };
+  if (typeof fetchImpl !== 'function') return fallback;
+
+  const url =
+    prov === 'nanogpt'
+      ? 'https://api.nano-gpt.com/api/v1/models'
+      : prov === 'ppq' || !prov
+        ? 'https://api.ppq.ai/v1/models'
+        : '';
+  if (!url) return fallback;
+
+  try {
+    const resp = await fetchImpl(url);
+    if (!resp.ok) return fallback;
+    const json = await resp.json().catch(() => null);
+    const list = Array.isArray(json?.data) ? json.data : [];
+    if (list.length === 0) return fallback;
+
+    const normalized = [];
+    const ownerCounts = {};
+    for (const raw of list) {
+      const id = String(raw?.id || '').trim();
+      if (!id) continue;
+      const owner = inferModelOwner(raw);
+      const name = String(raw?.name || id).trim();
+      const pricing = raw?.pricing || {};
+      const inputPer1M = pricing.input_per_1M_tokens != null ? Number(pricing.input_per_1M_tokens) : null;
+      const outputPer1M = pricing.output_per_1M_tokens != null ? Number(pricing.output_per_1M_tokens) : null;
+      ownerCounts[owner] = (ownerCounts[owner] || 0) + 1;
+      normalized.push({
+        id,
+        name,
+        label: `${owner} • ${name}`,
+        owner,
+        type: String(raw?.type || 'chat'),
+        contextLength: raw?.context_length ? Number(raw.context_length) : null,
+        inputPer1M: Number.isFinite(inputPer1M) ? inputPer1M : null,
+        outputPer1M: Number.isFinite(outputPer1M) ? outputPer1M : null,
+        popular: Boolean(raw?.popular),
+      });
+    }
+    const owners = Object.keys(ownerCounts).sort((a, b) => (ownerCounts[b] - ownerCounts[a]) || a.localeCompare(b));
+    return {
+      provider: prov,
+      live: true,
+      models: normalized,
+      owners,
+      ownerCounts,
+    };
+  } catch (_) {
+    return fallback;
+  }
+}
+
+export async function createPpqScopedKey({ creditId, name, limitUsd }, fetchImpl = globalThis.fetch) {
+  if (typeof fetchImpl !== 'function') throw new Error('Fetch API unavailable');
+  const cid = String(creditId || '').trim();
+  if (!cid) throw new Error('PPQ credit_id is required to create a scoped key');
+  const keyName = String(name || 'QT Scoped Key').trim().slice(0, 60) || 'QT Scoped Key';
+  const body = { name: keyName };
+  if (limitUsd !== undefined && limitUsd !== null && Number(limitUsd) > 0) {
+    body.usage_limit_usd = Number(limitUsd);
+  }
+  const resp = await fetchImpl('https://api.ppq.ai/keys', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-credit-id': cid,
+    },
+    body: JSON.stringify(body),
+  });
+  const json = await resp.json().catch(() => ({}));
+  const payload = json?.data || json;
+  const apiKey = String(payload?.api_key || '').trim();
+  if (!resp.ok || !apiKey) {
+    throw new Error(json?.error || json?.message || `Failed to create scoped key (${resp.status})`);
+  }
+  return {
+    apiKey,
+    creditId: cid,
+    name: String(payload?.name || keyName),
+    usageLimitUsd: payload?.usage_limit_usd ?? null,
+    createdAt: String(payload?.created_at || new Date().toISOString()),
   };
 }
 
@@ -363,7 +567,11 @@ export async function fetchAiCreditBalance(entry, fetchImpl = globalThis.fetch) 
   return { provider: entry.provider, balanceUsd: null, nanoBalance: null };
 }
 
-export async function queryAiChatCompletion(entry, { model, prompt, maxTokens = 768 }, fetchImpl = globalThis.fetch) {
+export async function queryAiChatCompletion(
+  entry,
+  { model, prompt, messages, systemPrompt, temperature = 0.7, maxTokens = 1024 },
+  fetchImpl = globalThis.fetch
+) {
   if (typeof fetchImpl !== 'function') throw new Error('Fetch API unavailable');
   if (!entry || !entry.apiKey) throw new Error('No AI API key selected');
   const providerCfg = AI_CREDIT_PROVIDERS[entry.provider] || AI_CREDIT_PROVIDERS.custom;
@@ -371,9 +579,31 @@ export async function queryAiChatCompletion(entry, { model, prompt, maxTokens = 
   if (!baseUrl) {
     throw new Error(`Provider '${entry.provider}' does not have an OpenAI-compatible chat URL`);
   }
-  const cleanPrompt = String(prompt || '').trim();
-  if (!cleanPrompt) throw new Error('Prompt cannot be empty');
+
+  const chatMessages = [];
+  const cleanSystem = String(systemPrompt || '').trim();
+  if (cleanSystem) {
+    chatMessages.push({ role: 'system', content: cleanSystem });
+  }
+  if (Array.isArray(messages) && messages.length > 0) {
+    const trimmed = messages.slice(-20);
+    for (const m of trimmed) {
+      const role = m?.role === 'assistant' ? 'assistant' : 'user';
+      const content = String(m?.content || '').trim();
+      if (content) chatMessages.push({ role, content });
+    }
+  } else {
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) throw new Error('Prompt cannot be empty');
+    chatMessages.push({ role: 'user', content: cleanPrompt });
+  }
+  if (!chatMessages.some((m) => m.role === 'user')) {
+    throw new Error('At least one user message is required');
+  }
+
   const chosenModel = String(model || AI_PLAYGROUND_MODELS[0].id).trim();
+  const safeTemp = Math.min(2, Math.max(0, Number.isFinite(Number(temperature)) ? Number(temperature) : 0.7));
+  const safeMaxTokens = Math.min(8192, Math.max(64, Math.floor(Number(maxTokens || 1024))));
 
   const resp = await fetchImpl(`${baseUrl}/chat/completions`, {
     method: 'POST',
@@ -383,8 +613,9 @@ export async function queryAiChatCompletion(entry, { model, prompt, maxTokens = 
     },
     body: JSON.stringify({
       model: chosenModel,
-      messages: [{ role: 'user', content: cleanPrompt }],
-      max_tokens: maxTokens,
+      messages: chatMessages,
+      temperature: safeTemp,
+      max_tokens: safeMaxTokens,
     }),
   });
   const data = await resp.json().catch(() => ({}));

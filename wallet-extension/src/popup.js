@@ -60,6 +60,12 @@ let lastBroadcastTxid = '';
 let unlockResetConfirmTimer = null;
 let settingsResetPending = false;
 let settingsResetTimer = null;
+let cachedPasskeyMeta = null;
+let cachedAiEntries = [];
+let cachedAiRails = {};
+let cachedAiCatalog = null;
+let cachedAiChatHistory = [];
+let cachedAiKeyRevealed = '';
 
 function isTopFullScreen() {
   const p = new URLSearchParams(window.location.search);
@@ -369,6 +375,122 @@ function renderBuyView() {
 }
 
 let cachedActiveAiInvoice = null;
+let cachedActiveAiFundingQuote = null;
+let cachedActiveAiRail = 'btc';
+
+function bytesToHexLocal(bytes) {
+  return Array.from(new Uint8Array(bytes)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytesLocal(hex) {
+  const clean = String(hex || '').trim().replace(/^0x/i, '');
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function assertPasskeyPrf(meta) {
+  if (!window.PublicKeyCredential || !navigator.credentials?.get) {
+    throw new Error('Passkeys (WebAuthn) are not supported in this browser context');
+  }
+  if (!meta?.credentialIdHex || !meta?.prfSaltHex) {
+    throw new Error('Passkey metadata incomplete');
+  }
+  const challenge = new Uint8Array(32);
+  window.crypto.getRandomValues(challenge);
+  const assertion = await navigator.credentials.get({
+    publicKey: {
+      challenge,
+      rpId: meta.rpId || 'teleporter.finance',
+      allowCredentials: [{ id: hexToBytesLocal(meta.credentialIdHex), type: 'public-key' }],
+      userVerification: 'required',
+      timeout: 60000,
+      extensions: {
+        prf: {
+          eval: { first: hexToBytesLocal(meta.prfSaltHex) },
+        },
+      },
+    },
+  });
+  const ext = assertion?.getClientExtensionResults?.() || {};
+  const first = ext?.prf?.results?.first;
+  if (!first) {
+    throw new Error('This authenticator did not return WebAuthn PRF output. Unlock with your Vault Password instead.');
+  }
+  return bytesToHexLocal(first);
+}
+
+async function enrollPasskeyPrfCredential() {
+  if (!window.PublicKeyCredential || !navigator.credentials?.create) {
+    throw new Error('Passkeys (WebAuthn) are not supported in this browser context');
+  }
+  const challenge = new Uint8Array(32);
+  const userId = new Uint8Array(16);
+  const prfSalt = new Uint8Array(32);
+  window.crypto.getRandomValues(challenge);
+  window.crypto.getRandomValues(userId);
+  window.crypto.getRandomValues(prfSalt);
+
+  const rpId = window.location.protocol.startsWith('http') ? window.location.hostname : 'teleporter.finance';
+  const cred = await navigator.credentials.create({
+    publicKey: {
+      rp: { name: 'Quantum Teleport Wallet', id: rpId },
+      user: {
+        id: userId,
+        name: 'vault@teleporter.finance',
+        displayName: 'Quantum Teleport Vault',
+      },
+      challenge,
+      pubKeyCredParams: [
+        { alg: -7, type: 'public-key' },
+        { alg: -257, type: 'public-key' },
+      ],
+      authenticatorSelection: {
+        residentKey: 'preferred',
+        userVerification: 'required',
+      },
+      timeout: 60000,
+      attestation: 'none',
+      extensions: {
+        prf: { eval: { first: prfSalt } },
+      },
+    },
+  });
+  if (!cred || !cred.rawId) {
+    throw new Error('Passkey creation cancelled');
+  }
+  const credentialIdHex = bytesToHexLocal(cred.rawId);
+  const prfSaltHex = bytesToHexLocal(prfSalt);
+  const ext = cred.getClientExtensionResults?.() || {};
+  let first = ext?.prf?.results?.first;
+  if (!first && ext?.prf?.enabled) {
+    const challenge2 = new Uint8Array(32);
+    window.crypto.getRandomValues(challenge2);
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge: challenge2,
+        rpId,
+        allowCredentials: [{ id: cred.rawId, type: 'public-key' }],
+        userVerification: 'required',
+        timeout: 60000,
+        extensions: { prf: { eval: { first: prfSalt } } },
+      },
+    });
+    first = assertion?.getClientExtensionResults?.()?.prf?.results?.first;
+  }
+  if (!first) {
+    throw new Error('Your authenticator does not support the WebAuthn PRF extension needed to wrap keys locally. Password unlock remains active.');
+  }
+  return {
+    rpId,
+    credentialIdHex,
+    prfSaltHex,
+    prfKeyHex: bytesToHexLocal(first),
+    label: 'Device Passkey',
+  };
+}
 
 function toggleAiCustomUrlsWrap() {
   const sel = document.getElementById('ai-key-provider');
@@ -378,12 +500,216 @@ function toggleAiCustomUrlsWrap() {
   if (creditWrap && sel) creditWrap.classList.toggle('hidden', sel.value !== 'ppq');
 }
 
-function renderActiveAiInvoice(inv) {
+function syncAiPayRailUi() {
+  const sel = document.getElementById('ai-pay-rail');
+  const rail = sel ? sel.value : 'btc';
+  cachedActiveAiRail = rail;
+  const railCfg = cachedAiRails[rail] || null;
+  const pill = document.getElementById('ai-pay-rail-pill');
+  const refundWrap = document.getElementById('ai-pay-refund-wrap');
+  const refundInput = document.getElementById('ai-pay-refund-addr');
+  const usdInput = document.getElementById('ai-buy-usd');
+  const preset5 = document.getElementById('ai-preset-5');
+  const createBtn = document.getElementById('ai-create-invoice-btn');
+
+  if (pill) pill.textContent = railCfg ? railCfg.symbol : (rail === 'btc-lightning' ? 'BTC-LN' : 'BTC');
+  const needsCrossChain = rail !== 'btc' && rail !== 'btc-lightning';
+  if (refundWrap) refundWrap.classList.toggle('hidden', !needsCrossChain);
+  if (refundInput) {
+    refundInput.placeholder = rail.startsWith('sol')
+      ? 'Your Solana address (for refund safety)'
+      : 'Your 0x... Ethereum / Base refund address';
+  }
+  if (preset5) preset5.classList.toggle('hidden', rail !== 'btc-lightning');
+  if (usdInput) {
+    const minUsd = railCfg ? railCfg.minUsd : (rail === 'btc-lightning' ? 1 : rail === 'btc' ? 10 : 12);
+    usdInput.min = String(minUsd);
+    if (Number(usdInput.value || 0) < minUsd) {
+      usdInput.value = String(Math.max(10, minUsd));
+    }
+  }
+  if (createBtn) {
+    createBtn.textContent = rail === 'btc'
+      ? 'Create BTC Invoice'
+      : rail === 'btc-lightning'
+        ? 'Create Lightning Invoice'
+        : `Get ${(railCfg?.symbol || rail).toUpperCase()} Quote & Invoice`;
+  }
+}
+
+function renderActiveAiKeyBar(selectedEntry) {
+  const bar = document.getElementById('ai-active-key-bar');
+  const valEl = document.getElementById('ai-active-key-val');
+  const urlEl = document.getElementById('ai-active-base-url');
+  const toggleBtn = document.getElementById('ai-active-key-toggle-btn');
+  const scopedForm = document.getElementById('ai-scoped-key-form');
+  if (!bar) return;
+
+  cachedAiKeyRevealed = '';
+  if (!selectedEntry) {
+    bar.classList.add('hidden');
+    if (scopedForm) scopedForm.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  if (valEl) valEl.textContent = selectedEntry.maskedKey || 'sk-••••';
+  if (urlEl) urlEl.textContent = selectedEntry.openaiBaseUrl || selectedEntry.anthropicBaseUrl || selectedEntry.geminiBaseUrl || 'Custom';
+  if (toggleBtn) toggleBtn.textContent = 'Show Key';
+  if (scopedForm) scopedForm.classList.toggle('hidden', !(selectedEntry.provider === 'ppq' && selectedEntry.hasCreditId));
+}
+
+function renderAiChatThread() {
+  const thread = document.getElementById('ai-chat-thread');
+  if (!thread) return;
+  if (cachedAiChatHistory.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.textContent = 'Select any provider & model above and send a message. Multi-turn context stays in this thread.';
+    thread.replaceChildren(empty);
+    return;
+  }
+  thread.replaceChildren();
+  for (const msg of cachedAiChatHistory) {
+    const box = document.createElement('div');
+    box.className = `ai-chat-msg ${msg.role === 'user' ? 'user' : 'assistant'}`;
+    const roleEl = document.createElement('div');
+    roleEl.className = 'ai-chat-role';
+    roleEl.textContent = msg.role === 'user' ? 'You' : (msg.model || 'Assistant');
+    const bodyEl = document.createElement('div');
+    bodyEl.textContent = msg.content;
+    box.append(roleEl, bodyEl);
+    thread.appendChild(box);
+  }
+  thread.scrollTop = thread.scrollHeight;
+}
+
+function updateSelectedModelMeta() {
+  const modelSel = document.getElementById('ai-query-model');
+  const metaEl = document.getElementById('ai-query-model-meta');
+  if (!modelSel || !metaEl) return;
+  const id = modelSel.value;
+  const found = (cachedAiCatalog?.models || []).find((m) => m.id === id);
+  if (!found) {
+    metaEl.textContent = cachedAiCatalog?.live ? 'Live catalog ready' : 'Using offline starter models';
+    return;
+  }
+  const parts = [];
+  if (found.owner) parts.push(found.owner);
+  if (found.contextLength) parts.push(`${Math.round(found.contextLength / 1000)}k ctx`);
+  if (found.inputPer1M !== null && found.outputPer1M !== null) {
+    parts.push(`$${found.inputPer1M}/$${found.outputPer1M} per 1M tok`);
+  }
+  metaEl.textContent = parts.join(' \u00b7 ') || found.id;
+}
+
+function renderAiModelDropdown() {
+  const provSel = document.getElementById('ai-query-provider');
+  const searchEl = document.getElementById('ai-query-model-search');
+  const modelSel = document.getElementById('ai-query-model');
+  if (!modelSel) return;
+
+  const catalogModels = cachedAiCatalog?.models || [];
+  const chosenOwner = provSel ? provSel.value : 'ALL';
+  const query = String(searchEl?.value || '').trim().toLowerCase();
+  const prevModel = modelSel.value;
+
+  const filtered = catalogModels.filter((m) => {
+    if (chosenOwner !== 'ALL' && m.owner !== chosenOwner) return false;
+    if (query) {
+      const hay = `${m.id} ${m.name} ${m.owner}`.toLowerCase();
+      if (!hay.includes(query)) return false;
+    }
+    return true;
+  });
+
+  modelSel.replaceChildren();
+  if (filtered.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'No matching models';
+    modelSel.appendChild(opt);
+  } else {
+    for (const m of filtered.slice(0, 250)) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label || `${m.owner} \u2022 ${m.name}`;
+      modelSel.appendChild(opt);
+    }
+    if (prevModel && filtered.some((m) => m.id === prevModel)) {
+      modelSel.value = prevModel;
+    } else {
+      modelSel.value = filtered[0].id;
+    }
+  }
+  updateSelectedModelMeta();
+}
+
+async function loadAiModelCatalogForActiveEntry(selectedEntry) {
+  const provSel = document.getElementById('ai-query-provider');
+  const provider = selectedEntry?.provider || 'ppq';
+  try {
+    const res = await bgCall('LSS_UI_AI_LIST_MODELS', { id: selectedEntry?.id || '', provider });
+    cachedAiCatalog = res;
+    if (provSel && Array.isArray(res?.owners)) {
+      const prevOwner = provSel.value || 'ALL';
+      provSel.replaceChildren();
+      const allOpt = document.createElement('option');
+      allOpt.value = 'ALL';
+      allOpt.textContent = `All Providers (${res.models?.length || 0})`;
+      provSel.appendChild(allOpt);
+      for (const owner of res.owners) {
+        const cnt = res.ownerCounts?.[owner] || '';
+        const opt = document.createElement('option');
+        opt.value = owner;
+        opt.textContent = cnt ? `${owner} (${cnt})` : owner;
+        provSel.appendChild(opt);
+      }
+      if (prevOwner === 'ALL' || res.owners.includes(prevOwner)) {
+        provSel.value = prevOwner;
+      }
+    }
+    renderAiModelDropdown();
+  } catch (_) {
+    updateSelectedModelMeta();
+  }
+}
+
+function renderActiveAiInvoice(inv, fundingQuote = null, rail = 'btc') {
   cachedActiveAiInvoice = inv;
+  cachedActiveAiFundingQuote = fundingQuote || null;
+  cachedActiveAiRail = rail || inv?.rail || 'btc';
+
   const card = document.getElementById('ai-invoice-card');
+  const dueEl = document.getElementById('ai-inv-btc-due');
+  const addrEl = document.getElementById('ai-inv-addr');
+  const routeNoteEl = document.getElementById('ai-inv-route-note');
+  const sendBtn = document.getElementById('ai-inv-prefill-send-btn');
+  const copyAddrBtn = document.getElementById('ai-inv-copy-addr-btn');
   if (!card || !inv) return;
-  document.getElementById('ai-inv-btc-due').textContent = `${inv.cryptoAmountDue} BTC (~$${Number(inv.amountUsd).toFixed(0)})`;
-  document.getElementById('ai-inv-addr').textContent = inv.paymentAddress;
+
+  if (fundingQuote && fundingQuote.depositAddress) {
+    const railCfg = cachedAiRails[cachedActiveAiRail] || {};
+    if (dueEl) dueEl.textContent = `Send ${fundingQuote.amountInFormatted} ${railCfg.symbol || cachedActiveAiRail.toUpperCase()} (~$${Number(inv.amountUsd).toFixed(0)})`;
+    if (addrEl) addrEl.textContent = fundingQuote.depositAddress;
+    if (routeNoteEl) {
+      routeNoteEl.textContent = `Routes via NEAR Intents to BTC invoice (${inv.cryptoAmountDue} BTC). Est. ~${Math.max(1, Math.round((fundingQuote.timeEstimateSec || 420) / 60))} min.`;
+    }
+    if (sendBtn) sendBtn.classList.add('hidden');
+    if (copyAddrBtn) copyAddrBtn.textContent = 'Copy Deposit Addr';
+  } else if (inv.lightningInvoice) {
+    if (dueEl) dueEl.textContent = `${inv.cryptoAmountDue} BTC Lightning (~$${Number(inv.amountUsd).toFixed(2)})`;
+    if (addrEl) addrEl.textContent = inv.lightningInvoice;
+    if (routeNoteEl) routeNoteEl.textContent = 'Pay with any Bitcoin Lightning wallet or scan Hosted QR.';
+    if (sendBtn) sendBtn.classList.add('hidden');
+    if (copyAddrBtn) copyAddrBtn.textContent = 'Copy Lightning Inv';
+  } else {
+    if (dueEl) dueEl.textContent = `${inv.cryptoAmountDue} BTC (~$${Number(inv.amountUsd).toFixed(0)})`;
+    if (addrEl) addrEl.textContent = inv.paymentAddress;
+    if (routeNoteEl) routeNoteEl.textContent = 'Send exact BTC L1 amount from your Quantum Wallet or copy address.';
+    if (sendBtn) sendBtn.classList.remove('hidden');
+    if (copyAddrBtn) copyAddrBtn.textContent = 'Copy Address';
+  }
+
   const pill = document.getElementById('ai-inv-status-pill');
   if (pill) {
     pill.textContent = inv.paid ? 'Paid' : 'Unpaid';
@@ -400,6 +726,8 @@ async function refreshActiveAiBalance() {
   const pill = document.getElementById('ai-balance-pill');
   const activeSel = document.getElementById('ai-active-account');
   const selectedId = activeSel ? activeSel.value : '';
+  const selectedEntry = cachedAiEntries.find((e) => e.id === selectedId) || null;
+  renderActiveAiKeyBar(selectedEntry);
   if (!pill) return;
   if (!cachedAccount || !selectedId) {
     pill.textContent = '$0.00 USD';
@@ -450,6 +778,8 @@ async function renderAiView() {
   const countPill = document.getElementById('ai-vault-count-pill');
   const activeSel = document.getElementById('ai-active-account');
   toggleAiCustomUrlsWrap();
+  syncAiPayRailUi();
+  renderAiChatThread();
   if (!listEl) return;
   if (!cachedAccount) {
     if (countPill) countPill.textContent = '0 keys';
@@ -459,6 +789,9 @@ async function renderAiView() {
     const prevSelected = activeSel ? activeSel.value : '';
     const res = await bgCall('LSS_UI_AI_LIST_KEYS');
     const entries = Array.isArray(res?.entries) ? res.entries : [];
+    cachedAiEntries = entries;
+    if (res?.rails) cachedAiRails = res.rails;
+    syncAiPayRailUi();
     if (countPill) {
       countPill.textContent = `${entries.length} ${entries.length === 1 ? 'key' : 'keys'}`;
     }
@@ -467,7 +800,7 @@ async function renderAiView() {
       if (entries.length === 0) {
         const opt = document.createElement('option');
         opt.value = '';
-        opt.textContent = 'Auto-create PPQ.ai on invoice';
+        opt.textContent = 'No AI key yet — click Get Instant Key';
         activeSel.appendChild(opt);
       } else {
         for (const item of entries) {
@@ -483,7 +816,9 @@ async function renderAiView() {
         }
       }
     }
+    const chosenEntry = entries.find((e) => e.id === activeSel?.value) || entries[0] || null;
     await refreshActiveAiBalance();
+    await loadAiModelCatalogForActiveEntry(chosenEntry);
 
     if (entries.length === 0) {
       const empty = document.createElement('div');
@@ -641,6 +976,22 @@ function renderMainState(state) {
       kdfPill.className = 'pill pill-ok';
     }
   }
+  cachedPasskeyMeta = state.passkeyMeta || null;
+  const pkPill = document.getElementById('settings-passkey-pill');
+  const pkDesc = document.getElementById('settings-passkey-desc');
+  const pkEnrollForm = document.getElementById('passkey-enroll-form');
+  const pkDisableBtn = document.getElementById('passkey-disable-btn');
+  if (pkPill) {
+    pkPill.textContent = state.hasPasskey ? 'Enabled' : 'Not Set';
+    pkPill.className = state.hasPasskey ? 'pill pill-ok' : 'pill pill-net';
+  }
+  if (pkDesc) {
+    pkDesc.textContent = state.hasPasskey
+      ? `Passkey unlock is active (${state.passkeyMeta?.rpId || 'teleporter.finance'}). Your Vault Password and 12-word recovery phrase remain valid anytime.`
+      : 'Enroll Touch ID, Face ID, or Windows Hello (WebAuthn PRF) as a fast alternative to your vault password. Your password and 12-word recovery phrase remain valid anytime.';
+  }
+  if (pkEnrollForm) pkEnrollForm.classList.toggle('hidden', Boolean(state.hasPasskey));
+  if (pkDisableBtn) pkDisableBtn.classList.toggle('hidden', !state.hasPasskey);
 
   document.getElementById('asset-btc-addr-short').textContent = `SegWit \u2022 ${shortAddr(account.btcSegwitAddress, 8, 6)}`;
 
@@ -1056,6 +1407,12 @@ async function refreshUI() {
   }
 
   const state = await bgCall('LSS_UI_GET_STATE');
+  cachedPasskeyMeta = state.passkeyMeta || null;
+  const unlockPkBtn = document.getElementById('unlock-passkey-btn');
+  if (unlockPkBtn) unlockPkBtn.classList.toggle('hidden', !(state.hasPasskey && state.passkeyMeta));
+  const appUnlockPkBtn = document.getElementById('app-unlock-passkey-btn');
+  if (appUnlockPkBtn) appUnlockPkBtn.classList.toggle('hidden', !(state.hasPasskey && state.passkeyMeta));
+
   if (!state.hasVault) {
     applyDevModeUi(false);
     showOnlyView('view-setup');
@@ -1257,7 +1614,28 @@ function wireEvents() {
     }
   });
 
-  // Unlock + Safe Inline Reset Confirmation
+  // Unlock (Passkey WebAuthn PRF + Password) + Safe Inline Reset Confirmation
+  async function handlePasskeyUnlockAction(btnEl) {
+    if (!cachedPasskeyMeta) {
+      showBanner('No passkey enrolled for this wallet yet.', true);
+      return;
+    }
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const prfKeyHex = await assertPasskeyPrf(cachedPasskeyMeta);
+      await bgCall('LSS_UI_PASSKEY_UNLOCK', { prfKeyHex });
+      showBanner('Unlocked with Passkey!');
+      await refreshUI();
+    } catch (err) {
+      showBanner(err.message || 'Passkey unlock failed', true);
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  document.getElementById('unlock-passkey-btn').addEventListener('click', (e) => handlePasskeyUnlockAction(e.currentTarget));
+  document.getElementById('app-unlock-passkey-btn').addEventListener('click', (e) => handlePasskeyUnlockAction(e.currentTarget));
+
   document.getElementById('unlock-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
@@ -1336,8 +1714,69 @@ function wireEvents() {
     renderAiView();
   });
   document.getElementById('ai-back-btn').addEventListener('click', () => switchTab('assets'));
-  document.getElementById('ai-active-account').addEventListener('change', refreshActiveAiBalance);
+  document.getElementById('ai-active-account').addEventListener('change', async () => {
+    const id = document.getElementById('ai-active-account')?.value || '';
+    const entry = cachedAiEntries.find((e) => e.id === id) || null;
+    await refreshActiveAiBalance();
+    await loadAiModelCatalogForActiveEntry(entry);
+  });
   document.getElementById('ai-refresh-bal-btn').addEventListener('click', refreshActiveAiBalance);
+  document.getElementById('ai-instant-key-btn').addEventListener('click', async () => {
+    const btn = document.getElementById('ai-instant-key-btn');
+    btn.disabled = true;
+    btn.textContent = 'Generating Instant Key...';
+    try {
+      const res = await bgCall('LSS_UI_AI_CREATE_PPQ_ACCOUNT', { label: 'PPQ.ai Instant' });
+      await renderAiView();
+      if (res?.entry?.id) {
+        const sel = document.getElementById('ai-active-account');
+        if (sel) sel.value = res.entry.id;
+        await refreshActiveAiBalance();
+      }
+      showBanner('Instant PPQ.ai API key created & encrypted in your wallet! Fund anytime with BTC, Lightning, SOL, or ETH.');
+    } catch (err) {
+      showBanner(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Get Instant API Key (PPQ.ai \u2014 No Signup)';
+    }
+  });
+  document.getElementById('ai-active-key-toggle-btn').addEventListener('click', async () => {
+    const id = document.getElementById('ai-active-account')?.value || '';
+    const entry = cachedAiEntries.find((e) => e.id === id);
+    const valEl = document.getElementById('ai-active-key-val');
+    const btn = document.getElementById('ai-active-key-toggle-btn');
+    if (!id || !entry || !valEl || !btn) return;
+    if (cachedAiKeyRevealed === id) {
+      cachedAiKeyRevealed = '';
+      valEl.textContent = entry.maskedKey || 'sk-••••';
+      btn.textContent = 'Show Key';
+      return;
+    }
+    try {
+      const res = await bgCall('LSS_UI_AI_REVEAL_KEY', { id });
+      cachedAiKeyRevealed = id;
+      valEl.textContent = res.entry?.apiKey || entry.maskedKey;
+      btn.textContent = 'Hide Key';
+    } catch (err) {
+      showBanner(err.message, true);
+    }
+  });
+  document.getElementById('ai-active-key-copy-btn').addEventListener('click', () => {
+    const id = document.getElementById('ai-active-account')?.value || '';
+    if (id) copyAiSnippet(id, 'key', 'API Key');
+  });
+  document.getElementById('ai-active-url-copy-btn').addEventListener('click', async () => {
+    const urlText = document.getElementById('ai-active-base-url')?.textContent || '';
+    if (!urlText) return;
+    await navigator.clipboard.writeText(urlText);
+    showBanner(`Copied Base URL: ${urlText}`);
+  });
+  document.getElementById('ai-active-env-copy-btn').addEventListener('click', () => {
+    const id = document.getElementById('ai-active-account')?.value || '';
+    if (id) copyAiSnippet(id, 'openai', 'OpenAI CLI Env');
+  });
+  document.getElementById('ai-pay-rail').addEventListener('change', syncAiPayRailUi);
   for (const presetBtn of document.querySelectorAll('.ai-usd-preset')) {
     presetBtn.addEventListener('click', () => {
       document.getElementById('ai-buy-usd').value = presetBtn.dataset.usd || '25';
@@ -1350,26 +1789,33 @@ function wireEvents() {
     const btn = document.getElementById('ai-create-invoice-btn');
     const amountUsd = Number(document.getElementById('ai-buy-usd')?.value || 0);
     const id = document.getElementById('ai-active-account')?.value || '';
+    const rail = document.getElementById('ai-pay-rail')?.value || 'btc';
+    const refundTo = String(document.getElementById('ai-pay-refund-addr')?.value || '').trim();
     btn.disabled = true;
-    btn.textContent = 'Creating...';
+    btn.textContent = 'Preparing Quote...';
     try {
-      const res = await bgCall('LSS_UI_AI_CREATE_BTC_INVOICE', { id, amountUsd });
+      const res = await bgCall('LSS_UI_AI_CREATE_FUNDING_INVOICE', { id, rail, amountUsd, refundTo });
       await renderAiView();
       if (res?.entry?.id) {
         const sel = document.getElementById('ai-active-account');
         if (sel) sel.value = res.entry.id;
+        await refreshActiveAiBalance();
       }
-      if (res?.invoice) renderActiveAiInvoice(res.invoice);
-      showBanner('BTC invoice ready — pay from Send Tab or copy address!');
+      if (res?.invoice) renderActiveAiInvoice(res.invoice, res.fundingQuote || null, rail);
+      showBanner(
+        res?.fundingQuote
+          ? `${rail.toUpperCase()} deposit ready — send exact amount to fund your AI credits!`
+          : 'AI invoice ready — pay now to credit your balance!'
+      );
     } catch (err) {
       showBanner(err.message, true);
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Create BTC Invoice';
+      syncAiPayRailUi();
     }
   });
   document.getElementById('ai-inv-prefill-send-btn').addEventListener('click', () => {
-    if (!cachedActiveAiInvoice) return;
+    if (!cachedActiveAiInvoice || !cachedActiveAiInvoice.paymentAddress) return;
     const toInput = document.getElementById('btc-send-to');
     if (toInput) toInput.value = cachedActiveAiInvoice.paymentAddress;
     setBtcSendSats(cachedActiveAiInvoice.amountSats);
@@ -1377,9 +1823,20 @@ function wireEvents() {
     showBanner(`Prefilled ${cachedActiveAiInvoice.amountSats.toLocaleString()} sats AI invoice — review fee and Send.`);
   });
   document.getElementById('ai-inv-copy-addr-btn').addEventListener('click', async () => {
-    if (!cachedActiveAiInvoice?.paymentAddress) return;
-    await navigator.clipboard.writeText(cachedActiveAiInvoice.paymentAddress);
-    showBanner('Copied BTC invoice deposit address!');
+    const target = cachedActiveAiFundingQuote?.depositAddress
+      || cachedActiveAiInvoice?.lightningInvoice
+      || cachedActiveAiInvoice?.paymentAddress
+      || '';
+    if (!target) return;
+    await navigator.clipboard.writeText(target);
+    showBanner('Copied payment address / invoice!');
+  });
+  document.getElementById('ai-inv-copy-amt-btn').addEventListener('click', async () => {
+    const amt = cachedActiveAiFundingQuote?.amountInFormatted
+      || (cachedActiveAiInvoice?.cryptoAmountDue ? String(cachedActiveAiInvoice.cryptoAmountDue) : '');
+    if (!amt) return;
+    await navigator.clipboard.writeText(amt);
+    showBanner(`Copied exact amount: ${amt}`);
   });
   document.getElementById('ai-inv-qr-btn').addEventListener('click', () => {
     if (cachedActiveAiInvoice?.checkoutUrl && cachedActiveAiInvoice.checkoutUrl.startsWith('https://')) {
@@ -1391,7 +1848,7 @@ function wireEvents() {
     try {
       const st = await bgCall('LSS_UI_AI_CHECK_INVOICE', { invoiceId: cachedActiveAiInvoice.invoiceId });
       cachedActiveAiInvoice.paid = Boolean(st?.paid);
-      renderActiveAiInvoice(cachedActiveAiInvoice);
+      renderActiveAiInvoice(cachedActiveAiInvoice, cachedActiveAiFundingQuote, cachedActiveAiRail);
       if (st?.paid) {
         showBanner('Invoice paid! Refreshing balance...');
         await refreshActiveAiBalance();
@@ -1402,25 +1859,57 @@ function wireEvents() {
       showBanner(err.message, true);
     }
   });
+  document.getElementById('ai-query-provider').addEventListener('change', renderAiModelDropdown);
+  document.getElementById('ai-query-model-search').addEventListener('input', renderAiModelDropdown);
+  document.getElementById('ai-query-model').addEventListener('change', updateSelectedModelMeta);
+  document.getElementById('ai-chat-clear-btn').addEventListener('click', () => {
+    cachedAiChatHistory = [];
+    renderAiChatThread();
+  });
+  document.getElementById('ai-chat-copy-btn').addEventListener('click', async () => {
+    const lastAsst = [...cachedAiChatHistory].reverse().find((m) => m.role === 'assistant');
+    if (!lastAsst?.content) return;
+    await navigator.clipboard.writeText(lastAsst.content);
+    showBanner('Copied last AI reply!');
+  });
   document.getElementById('ai-query-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const id = document.getElementById('ai-active-account')?.value || '';
     const model = document.getElementById('ai-query-model')?.value || 'anthropic/claude-sonnet-5.5';
-    const prompt = String(document.getElementById('ai-query-prompt')?.value || '').trim();
-    if (!prompt) return;
+    const promptEl = document.getElementById('ai-query-prompt');
+    const prompt = String(promptEl?.value || '').trim();
+    const systemPrompt = String(document.getElementById('ai-query-system')?.value || '').trim();
+    const temperature = Number(document.getElementById('ai-query-temp')?.value ?? 0.7);
+    const maxTokens = Number(document.getElementById('ai-query-max-tokens')?.value || 1024);
+    if (!prompt || !model) return;
+
     const btn = document.getElementById('ai-query-submit-btn');
-    const out = document.getElementById('ai-query-output');
     const pill = document.getElementById('ai-query-usage-pill');
+    const nextHistory = [...cachedAiChatHistory, { role: 'user', content: prompt }];
+    cachedAiChatHistory = nextHistory;
+    if (promptEl) promptEl.value = '';
+    renderAiChatThread();
+
     btn.disabled = true;
-    btn.textContent = 'Querying...';
+    btn.textContent = 'Thinking...';
     if (pill) {
       pill.textContent = 'Running';
       pill.className = 'pill pill-info';
     }
-    if (out) out.textContent = 'Waiting for AI response...';
     try {
-      const res = await bgCall('LSS_UI_AI_QUERY', { id, model, prompt });
-      if (out) out.textContent = res.reply || '(Empty response)';
+      const res = await bgCall('LSS_UI_AI_QUERY', {
+        id,
+        model,
+        messages: nextHistory,
+        systemPrompt,
+        temperature,
+        maxTokens,
+      });
+      cachedAiChatHistory = [
+        ...cachedAiChatHistory,
+        { role: 'assistant', model: res.model || model, content: res.reply || '(Empty response)' },
+      ];
+      renderAiChatThread();
       if (pill) {
         pill.textContent = `${res.usage?.totalTokens || 0} tokens`;
         pill.className = 'pill pill-ok';
@@ -1435,14 +1924,39 @@ function wireEvents() {
         await refreshActiveAiBalance();
       }
     } catch (err) {
-      if (out) out.textContent = err.message;
+      cachedAiChatHistory = [
+        ...cachedAiChatHistory,
+        { role: 'assistant', model: 'Error', content: err.message },
+      ];
+      renderAiChatThread();
       if (pill) {
         pill.textContent = 'Error';
         pill.className = 'pill pill-warn';
       }
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Ask AI \u2192';
+      btn.textContent = 'Send Message \u2192';
+    }
+  });
+  document.getElementById('ai-scoped-key-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = document.getElementById('ai-active-account')?.value || '';
+    const name = document.getElementById('ai-scoped-key-name')?.value.trim() || 'QT Scoped Key';
+    const rawLimit = document.getElementById('ai-scoped-key-limit')?.value;
+    const limitUsd = rawLimit ? Number(rawLimit) : undefined;
+    try {
+      const res = await bgCall('LSS_UI_AI_CREATE_SCOPED_KEY', { id, name, limitUsd });
+      document.getElementById('ai-scoped-key-name').value = '';
+      document.getElementById('ai-scoped-key-limit').value = '';
+      showBanner('Created spending-capped scoped sub-key & encrypted locally!');
+      await renderAiView();
+      if (res?.entry?.id) {
+        const sel = document.getElementById('ai-active-account');
+        if (sel) sel.value = res.entry.id;
+        await refreshActiveAiBalance();
+      }
+    } catch (err) {
+      showBanner(err.message, true);
     }
   });
   for (const aiBtn of document.querySelectorAll('[data-ai-provider-url]')) {
@@ -2097,7 +2611,42 @@ function setBridgeMode(mode) {
     }
   });
 
-  // Settings: Reveal 12-word phrase (password-gated), Reset Vault, RPC config
+  // Settings: Passkey Enroll/Disable, Change Password, Reveal 12-word phrase, Reset Vault, RPC config
+  document.getElementById('passkey-enroll-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('passkey-enroll-btn');
+    const password = document.getElementById('passkey-enroll-pw').value;
+    if (btn) btn.disabled = true;
+    try {
+      const enrolled = await enrollPasskeyPrfCredential();
+      await bgCall('LSS_UI_PASSKEY_ENROLL', {
+        password,
+        rpId: enrolled.rpId,
+        credentialIdHex: enrolled.credentialIdHex,
+        prfSaltHex: enrolled.prfSaltHex,
+        prfKeyHex: enrolled.prfKeyHex,
+        label: enrolled.label,
+      });
+      document.getElementById('passkey-enroll-pw').value = '';
+      showBanner('Passkey biometric unlock enabled!');
+      await refreshUI();
+    } catch (err) {
+      showBanner(err.message || 'Passkey enrollment failed', true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById('passkey-disable-btn').addEventListener('click', async () => {
+    try {
+      await bgCall('LSS_UI_PASSKEY_DISABLE');
+      showBanner('Passkey unlock disabled (password & 12-word phrase remain active).');
+      await refreshUI();
+    } catch (err) {
+      showBanner(err.message, true);
+    }
+  });
+
   document.getElementById('change-pw-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {

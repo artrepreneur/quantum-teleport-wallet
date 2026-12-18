@@ -1150,3 +1150,55 @@ body.dev-mode .tech-panel, .tech-panel.open { display: block; }
     font-size: clamp(2.25rem, 4vw, 3.5rem);
   }
 }
+
+.ai-key-box {
+  background: var(--q-canvas);
+  border: 1px solid var(--q-border-strong);
+  border-radius: var(--q-radius-control);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ai-chat-thread {
+  background: var(--q-canvas);
+  border: 1px solid var(--q-border);
+  border-radius: var(--q-radius-control);
+  padding: 10px;
+  min-height: 110px;
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-chat-msg {
+  padding: 8px 10px;
+  border-radius: var(--q-radius-control);
+  border: 1px solid var(--q-border);
+  background: var(--q-surface);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai-chat-msg.user {
+  border-color: var(--q-border-strong);
+  background: var(--q-surface-raised);
+}
+
+.ai-chat-role {
+  font-size: 10.5px;
+  font-weight: var(--q-weight-bold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--q-accent-text);
+  margin-bottom: 3px;
+}
+
+.ai-chat-msg.user .ai-chat-role {
+  color: var(--q-text-secondary);
+}

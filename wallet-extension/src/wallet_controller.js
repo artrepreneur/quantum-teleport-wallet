@@ -37,15 +37,25 @@ import {
   signPqMessageWithVault,
 } from './crypto/vault.js';
 import {
+  decryptVaultWithPrf,
+  encryptVaultWithPrf,
+  publicPasskeyMeta,
+} from './crypto/passkey_vault.js';
+import {
   AI_CREDIT_PROVIDERS,
+  AI_FUNDING_RAILS,
   AI_PLAYGROUND_MODELS,
   buildAiToolSnippets,
   checkPpqTopupStatus,
+  createCrossChainAiFundingQuote,
   createPpqBtcTopupInvoice,
   createPpqInstantAccount,
+  createPpqLightningTopupInvoice,
+  createPpqScopedKey,
   decryptAiVault,
   encryptAiVault,
   fetchAiCreditBalance,
+  fetchAiModelCatalog,
   maskApiKey,
   normalizeAiKeyEntry,
   queryAiChatCompletion,
@@ -53,6 +63,7 @@ import {
 
 export const STORAGE_KEY_VAULT = 'qt_wallet_vault_v1';
 export const LEGACY_STORAGE_KEY_VAULT = 'lss_pq_wallet_vault_v1';
+export const STORAGE_KEY_PASSKEY_VAULT = 'qt_wallet_vault_passkey_v1';
 export const STORAGE_KEY_AI_VAULT = 'qt_wallet_ai_vault_v1';
 export const STORAGE_KEY_SETTINGS = 'qt_wallet_settings_v1';
 export const LEGACY_STORAGE_KEY_SETTINGS = 'lss_pq_wallet_settings_v1';
@@ -702,6 +713,8 @@ export function createWalletController({
         const vaultBlob = hasVault ? await getVaultBlob() : null;
         const vaultKdfIterations = vaultBlob ? resolveVaultIterations(vaultBlob) : VAULT_PBKDF2_ITERATIONS;
         const vaultNeedsUpgrade = Boolean(vaultBlob && vaultKdfIterations < VAULT_PBKDF2_ITERATIONS);
+        const passkeyBlob = hasVault ? await storage.getLocal(STORAGE_KEY_PASSKEY_VAULT) : null;
+        const passkeyMeta = publicPasskeyMeta(passkeyBlob);
         const chainSnapshot = wallet ? await fetchChainSnapshot(settings, wallet) : null;
         let aiKeyCount = 0;
         if (wallet) {
@@ -714,6 +727,8 @@ export function createWalletController({
         return {
           hasVault,
           unlocked: Boolean(wallet),
+          hasPasskey: Boolean(passkeyMeta),
+          passkeyMeta,
           vaultKdfIterations,
           vaultNeedsUpgrade,
           aiKeyCount,
@@ -740,6 +755,7 @@ export function createWalletController({
         const derived = deriveWalletStateFromMnemonic(mnemonic, settings.network, 0, 0);
         const vaultBlob = await encryptVault({ mnemonic, btcIndex: 0, changeIndex: 0 }, msg.password);
         await storage.setLocal(STORAGE_KEY_VAULT, vaultBlob);
+        await storage.setLocal(STORAGE_KEY_PASSKEY_VAULT, null);
         await setSessionWallet(derived);
         await notifyChange();
         return { account: publicAccountView(derived, settings), mnemonic, settings };
@@ -770,6 +786,53 @@ export function createWalletController({
         await setSessionWallet(derived);
         await notifyChange();
         return { account: publicAccountView(derived, settings) };
+      }
+
+      case 'LSS_UI_PASSKEY_ENROLL': {
+        const vaultBlob = await getVaultBlob();
+        if (!vaultBlob) throw new Error('No wallet initialized');
+        const plain = await decryptVault(vaultBlob, msg.password);
+        const btcIdx = Math.max(Number(plain.btcIndex || 0), Number(settings.btcIndex || 0));
+        const chgIdx = Math.max(Number(plain.changeIndex || 0), Number(settings.changeIndex || 0));
+        const passkeyBlob = await encryptVaultWithPrf(
+          { mnemonic: plain.mnemonic, btcIndex: btcIdx, changeIndex: chgIdx },
+          msg.prfKeyHex,
+          {
+            credentialIdHex: msg.credentialIdHex,
+            prfSaltHex: msg.prfSaltHex,
+            rpId: msg.rpId,
+            label: msg.label,
+            createdAt: msg.createdAt || new Date(Number(nowFn())).toISOString(),
+          }
+        );
+        await storage.setLocal(STORAGE_KEY_PASSKEY_VAULT, passkeyBlob);
+        if (wallet) await touchActivity();
+        await notifyChange();
+        return { ok: true, hasPasskey: true, passkeyMeta: publicPasskeyMeta(passkeyBlob) };
+      }
+
+      case 'LSS_UI_PASSKEY_UNLOCK': {
+        const passkeyBlob = await storage.getLocal(STORAGE_KEY_PASSKEY_VAULT);
+        if (!passkeyBlob) throw new Error('No passkey enrolled for this vault');
+        const plain = await decryptVaultWithPrf(passkeyBlob, msg.prfKeyHex);
+        const btcIdx = Math.max(Number(plain.btcIndex || 0), Number(settings.btcIndex || 0));
+        const chgIdx = Math.max(Number(plain.changeIndex || 0), Number(settings.changeIndex || 0));
+        if (btcIdx !== Number(settings.btcIndex || 0) || chgIdx !== Number(settings.changeIndex || 0)) {
+          settings.btcIndex = btcIdx;
+          settings.changeIndex = chgIdx;
+          await saveSettings(settings);
+        }
+        const derived = deriveWalletStateFromMnemonic(plain.mnemonic, settings.network, btcIdx, chgIdx);
+        await setSessionWallet(derived);
+        await notifyChange();
+        return { account: publicAccountView(derived, settings) };
+      }
+
+      case 'LSS_UI_PASSKEY_DISABLE': {
+        if (wallet) await touchActivity();
+        await storage.setLocal(STORAGE_KEY_PASSKEY_VAULT, null);
+        await notifyChange();
+        return { ok: true, hasPasskey: false, passkeyMeta: null };
       }
 
       case 'LSS_UI_CHANGE_PASSWORD': {
@@ -1315,7 +1378,17 @@ export function createWalletController({
           entries: entries.map(maskAiEntry),
           providers: AI_CREDIT_PROVIDERS,
           models: AI_PLAYGROUND_MODELS,
+          rails: AI_FUNDING_RAILS,
         };
+      }
+
+      case 'LSS_UI_AI_LIST_MODELS': {
+        if (!wallet) throw new Error('Wallet locked');
+        const entries = await loadDecryptedAiEntries(wallet);
+        const targetId = String(msg.id || '').trim();
+        const entry = targetId ? entries.find((e) => e.id === targetId) : entries[0];
+        const providerId = String(msg.provider || entry?.provider || 'ppq').trim().toLowerCase();
+        return fetchAiModelCatalog(providerId, activeFetch);
       }
 
       case 'LSS_UI_AI_SAVE_KEY': {
@@ -1429,6 +1502,114 @@ export function createWalletController({
         };
       }
 
+      case 'LSS_UI_AI_CREATE_FUNDING_INVOICE': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const railId = String(msg.rail || 'btc').trim().toLowerCase();
+        const railCfg = AI_FUNDING_RAILS[railId];
+        if (!railCfg) {
+          throw new Error(`Unsupported AI funding asset '${railId}'`);
+        }
+
+        const entries = await loadDecryptedAiEntries(wallet);
+        const targetId = String(msg.id || '').trim();
+        let entry = targetId ? entries.find((e) => e.id === targetId) : entries.find((e) => e.provider === 'ppq');
+        if (!entry) {
+          const created = await createPpqInstantAccount(activeFetch);
+          entry = normalizeAiKeyEntry({
+            provider: 'ppq',
+            label: 'PPQ.ai Instant',
+            apiKey: created.apiKey,
+            creditId: created.creditId,
+            updatedAt: new Date(Number(nowFn())).toISOString(),
+          });
+          entries.unshift(entry);
+          await saveEncryptedAiEntries(wallet, entries);
+          await notifyChange();
+        }
+        if (entry.provider !== 'ppq') {
+          throw new Error('In-wallet AI invoices use a PPQ.ai key (select or create a PPQ account)');
+        }
+
+        let invoice;
+        let fundingQuote = null;
+        if (railCfg.kind === 'lightning') {
+          invoice = await createPpqLightningTopupInvoice(
+            { apiKey: entry.apiKey, amountUsd: msg.amountUsd },
+            activeFetch
+          );
+        } else if (railCfg.kind === 'btc') {
+          invoice = await createPpqBtcTopupInvoice(
+            { apiKey: entry.apiKey, amountUsd: msg.amountUsd },
+            activeFetch
+          );
+        } else {
+          const amt = Number(msg.amountUsd || 0);
+          if (!Number.isFinite(amt) || amt < railCfg.minUsd) {
+            throw new Error(`${railCfg.label} funding requires at least $${railCfg.minUsd} USD`);
+          }
+          invoice = await createPpqBtcTopupInvoice(
+            { apiKey: entry.apiKey, amountUsd: amt },
+            activeFetch
+          );
+          fundingQuote = await createCrossChainAiFundingQuote(
+            {
+              originAsset: railCfg.originAsset,
+              amountSats: invoice.amountSats,
+              btcPaymentAddress: invoice.paymentAddress,
+              refundTo: msg.refundTo,
+              slippageTolerance: msg.slippageTolerance || 100,
+              dry: Boolean(msg.dry),
+              proxyUrl: msg.proxyUrl || 'https://teleporter.finance/api/ai/funding-quote',
+            },
+            activeFetch
+          );
+        }
+
+        return {
+          rail: railId,
+          railConfig: railCfg,
+          entry: maskAiEntry(entry),
+          entries: entries.map(maskAiEntry),
+          invoice,
+          fundingQuote,
+        };
+      }
+
+      case 'LSS_UI_AI_CREATE_SCOPED_KEY': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const entries = await loadDecryptedAiEntries(wallet);
+        const targetId = String(msg.id || '').trim();
+        const parentEntry = targetId ? entries.find((e) => e.id === targetId) : entries.find((e) => e.provider === 'ppq' && e.creditId);
+        if (!parentEntry || !parentEntry.creditId) {
+          throw new Error('Active PPQ.ai account with Credit ID required to issue scoped sub-keys');
+        }
+        const scoped = await createPpqScopedKey(
+          {
+            creditId: parentEntry.creditId,
+            name: msg.name || 'QT Scoped Key',
+            limitUsd: msg.limitUsd,
+          },
+          activeFetch
+        );
+        const normalized = normalizeAiKeyEntry({
+          provider: 'ppq',
+          label: scoped.name,
+          apiKey: scoped.apiKey,
+          creditId: parentEntry.creditId,
+          updatedAt: new Date(Number(nowFn())).toISOString(),
+        });
+        entries.unshift(normalized);
+        await saveEncryptedAiEntries(wallet, entries);
+        await notifyChange();
+        return {
+          entry: maskAiEntry(normalized),
+          entries: entries.map(maskAiEntry),
+          scoped,
+        };
+      }
+
       case 'LSS_UI_AI_CHECK_INVOICE': {
         if (!wallet) throw new Error('Wallet locked');
         await touchActivity();
@@ -1459,7 +1640,14 @@ export function createWalletController({
         if (!entry) throw new Error('Save or create an AI credit account before querying');
         const queryRes = await queryAiChatCompletion(
           entry,
-          { model: msg.model, prompt: msg.prompt, maxTokens: msg.maxTokens || 768 },
+          {
+            model: msg.model,
+            prompt: msg.prompt,
+            messages: msg.messages,
+            systemPrompt: msg.systemPrompt,
+            temperature: msg.temperature,
+            maxTokens: msg.maxTokens || 1024,
+          },
           activeFetch
         );
         let balanceUsd = null;
@@ -1479,6 +1667,7 @@ export function createWalletController({
       case 'LSS_UI_RESET_VAULT': {
         await storage.setLocal(STORAGE_KEY_VAULT, null);
         await storage.setLocal(LEGACY_STORAGE_KEY_VAULT, null);
+        await storage.setLocal(STORAGE_KEY_PASSKEY_VAULT, null);
         await storage.setLocal(STORAGE_KEY_AI_VAULT, null);
         await setSessionWallet(null);
         settings.btcIndex = 0;
