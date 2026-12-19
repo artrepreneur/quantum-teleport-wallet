@@ -10,7 +10,14 @@ import {
   classifyUtxoQuantumExposure,
   enforceBip361SendPolicy,
 } from './crypto/bip360_bip361.js';
-import { buildAndSignBtcTransaction, estimateSegwitTxVbytes } from './crypto/btc_tx.js';
+import {
+  buildAndSignBtcTransaction,
+  buildUnsignedBtcPsbt,
+  estimateSegwitTxVbytes,
+  finalizeAndVerifySignedPsbt,
+  inspectSegwitPsbt,
+} from './crypto/btc_tx.js';
+import { parseExtendedPubKey, parseHardenedShardBundle } from './crypto/btc_keys.js';
 import {
   broadcastRawTxEsplora,
   buildEsploraEndpoints,
@@ -28,8 +35,10 @@ import {
   VAULT_MIN_PASSWORD_LEN,
   VAULT_PBKDF2_ITERATIONS,
   decryptVault,
+  deriveHardenedWatchOnlyWalletState,
   deriveMasterSeed,
   deriveWalletStateFromMnemonic,
+  deriveWatchOnlyWalletState,
   encryptVault,
   generateMnemonic12,
   normalizeMnemonic,
@@ -147,6 +156,39 @@ export function createWalletController({
     return next;
   }
 
+  function rederiveActiveWallet(wallet, network, btcIndex, changeIndex) {
+    if (wallet && wallet.watchOnly) {
+      if (wallet.watchMode === 'HARDENED_SHARDS' && wallet.hardenedBundle) {
+        return deriveHardenedWatchOnlyWalletState({
+          bundle: wallet.hardenedBundle,
+          network,
+          btcIndex,
+          changeIndex,
+          preferBunkerChange: wallet.preferBunkerChange !== false,
+        });
+      }
+      return deriveWatchOnlyWalletState({
+        extPub: wallet.extPub,
+        masterFingerprintHex: wallet.masterFingerprintHex,
+        pqAddress: wallet.pqAddress,
+        pqPkHex: wallet.pqPkHex,
+        network,
+        btcIndex,
+        changeIndex,
+        preferBunkerChange: wallet.preferBunkerChange !== false,
+      });
+    }
+    return deriveWalletStateFromMnemonic(wallet.mnemonic, network, btcIndex, changeIndex);
+  }
+
+  function assertNotWatchOnly(wallet, actionLabel = 'This action') {
+    if (wallet && wallet.watchOnly) {
+      throw new Error(
+        `ERR_WATCH_ONLY_COLD_VAULT: ${actionLabel} requires private keys, which are never stored in Watch-Only Cold Vault mode. Export an unsigned BIP-174 PSBT and sign it on your offline air-gapped signer.`
+      );
+    }
+  }
+
   async function loadDecryptedAiEntries(wallet) {
     if (!wallet || !wallet.mnemonic) throw new Error('Wallet locked');
     const encBlob = await storage.getLocal(STORAGE_KEY_AI_VAULT);
@@ -198,11 +240,46 @@ export function createWalletController({
         STORAGE_KEY_SESSION,
         LEGACY_STORAGE_KEY_SESSION
       );
-      if (res && res.pqAddress) {
+      if (res && (res.pqAddress || res.watchOnly)) {
         unlockedWallet = res;
       }
     }
+    if (!unlockedWallet) {
+      const vaultBlob = await getVaultBlob();
+      if (vaultBlob && vaultBlob.mode === 'WATCH_ONLY_HARDENED' && vaultBlob.hardenedBundle) {
+        const settings = await getSettings();
+        const btcIdx = Math.max(Number(vaultBlob.btcIndex || 0), Number(settings.btcIndex || 0));
+        const chgIdx = Math.max(Number(vaultBlob.changeIndex || 0), Number(settings.changeIndex || 0));
+        unlockedWallet = deriveHardenedWatchOnlyWalletState({
+          bundle: vaultBlob.hardenedBundle,
+          network: settings.network,
+          btcIndex: btcIdx,
+          changeIndex: chgIdx,
+          preferBunkerChange: vaultBlob.preferBunkerChange !== false,
+        });
+        await storage.setSession(STORAGE_KEY_SESSION, unlockedWallet);
+      } else if (vaultBlob && vaultBlob.mode === 'WATCH_ONLY' && vaultBlob.extPub) {
+        const settings = await getSettings();
+        const btcIdx = Math.max(Number(vaultBlob.btcIndex || 0), Number(settings.btcIndex || 0));
+        const chgIdx = Math.max(Number(vaultBlob.changeIndex || 0), Number(settings.changeIndex || 0));
+        unlockedWallet = deriveWatchOnlyWalletState({
+          extPub: vaultBlob.extPub,
+          masterFingerprintHex: vaultBlob.masterFingerprintHex || '',
+          pqAddress: vaultBlob.pqAddress || '',
+          pqPkHex: vaultBlob.pqPkHex || '',
+          network: settings.network,
+          btcIndex: btcIdx,
+          changeIndex: chgIdx,
+          preferBunkerChange: vaultBlob.preferBunkerChange !== false,
+        });
+        await storage.setSession(STORAGE_KEY_SESSION, unlockedWallet);
+      }
+    }
     if (!unlockedWallet) return null;
+
+    if (unlockedWallet.watchOnly) {
+      return unlockedWallet;
+    }
 
     const settings = await getSettings();
     const timeoutMin = Number(settings.autoLockMinutes ?? 15);
@@ -243,14 +320,23 @@ export function createWalletController({
   function publicAccountView(wallet, settings) {
     if (!wallet) return null;
     return {
-      pqAddress: wallet.pqAddress,
-      pqPubKeyHex: wallet.pqPkHex,
+      watchOnly: Boolean(wallet.watchOnly),
+      watchMode: wallet.watchMode || (wallet.watchOnly ? 'XPUB' : 'HOT'),
+      shardReceiveCount: Number(wallet.shardReceiveCount || 0),
+      shardChangeCount: Number(wallet.shardChangeCount || 0),
+      extPub: wallet.extPub || '',
+      extPubFormat: wallet.extPubFormat || '',
+      masterFingerprintHex: wallet.masterFingerprintHex || '',
+      preferBunkerChange: wallet.preferBunkerChange !== false,
+      pqAddress: wallet.pqAddress || '',
+      pqPubKeyHex: wallet.pqPkHex || '',
       btcPath: wallet.btcPath,
       btcIndex: wallet.btcIndex ?? settings.btcIndex ?? 0,
       changeIndex: wallet.changeIndex ?? settings.changeIndex ?? 0,
       btcSegwitAddress: wallet.btcP2wpkhAddress,
       btcP2wshAddress: wallet.btcP2wshAddress,
       btcChangeAddress: wallet.btcChangeAddress,
+      btcChangeP2wshAddress: wallet.btcChangeP2wshAddress || '',
       btcChangePath: wallet.btcChangePath,
       btcPubCompressedHex: wallet.btcPubCompressedHex,
       hdReceiveAddresses: (wallet.btcHdKeys || []).map((k) => ({
@@ -306,11 +392,15 @@ export function createWalletController({
     addrs.add(wallet.btcP2wpkhAddress);
     if (wallet.btcP2wshAddress) addrs.add(wallet.btcP2wshAddress);
     if (wallet.btcChangeAddress) addrs.add(wallet.btcChangeAddress);
+    if (wallet.btcChangeP2wshAddress) addrs.add(wallet.btcChangeP2wshAddress);
     if (wallet.p2mrAddress) addrs.add(wallet.p2mrAddress);
-    const maxBunkerP2wshIdx = Math.max(4, Number(wallet.btcIndex || 0) + 2);
+    const maxBunkerP2wshIdx = Math.max(5, Number(wallet.btcIndex || 0) + 2);
+    const maxChgP2wshIdx = Math.max(3, Number(wallet.changeIndex || 0) + 2);
     for (const k of wallet.btcHdKeys || []) {
       addrs.add(k.p2wpkhAddress);
       if (k.change === 0 && Number(k.index || 0) <= maxBunkerP2wshIdx && k.p2wshAddress) {
+        addrs.add(k.p2wshAddress);
+      } else if (k.change === 1 && Number(k.index || 0) <= maxChgP2wshIdx && k.p2wshAddress) {
         addrs.add(k.p2wshAddress);
       }
     }
@@ -386,7 +476,7 @@ export function createWalletController({
   }
 
   async function fetchOptionalPqOverlay(base, wallet) {
-    if (!base || !/^https?:\/\//i.test(base)) return null;
+    if (!base || !/^https?:\/\//i.test(base) || !wallet || !wallet.pqAddress) return null;
     const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ac ? setTimeout(() => ac.abort(), 1500) : null;
     try {
@@ -451,7 +541,7 @@ export function createWalletController({
             settings.btcIndex = nextRecv;
             settings.changeIndex = nextChg;
             await saveSettings(settings);
-            const bumped = deriveWalletStateFromMnemonic(wallet.mnemonic, settings.network, nextRecv, nextChg);
+            const bumped = rederiveActiveWallet(wallet, settings.network, nextRecv, nextChg);
             await setSessionWallet(bumped);
           }
         }
@@ -623,18 +713,50 @@ export function createWalletController({
         `ERR_FEE_RATE_EXCEEDS_CAP: Fee rate ${feeRateSatVb} sat/vB must be between 1 and ${maxFeeCap} sat/vB`
       );
     }
+    const changeKey = (wallet.btcHdKeys || []).find(
+      (k) => k.p2wpkhAddress === wallet.btcChangeAddress || k.p2wshAddress === wallet.btcChangeAddress
+    ) || null;
+    const changeKeys = (wallet.btcHdKeys || [])
+      .filter((k) => k.change === 1 && Number(k.index || 0) >= Number(wallet.changeIndex || 0))
+      .sort((a, b) => Number(a.index || 0) - Number(b.index || 0));
+    const changeSplitCount = Math.max(1, Math.min(5, Math.floor(Number(params.changeSplitCount || 1))));
+    if (params.unsignedOnly === true || wallet.watchOnly) {
+      return buildUnsignedBtcPsbt({
+        utxos: candidateUtxos,
+        toAddress: String(params.toAddress || '').trim(),
+        amountSats: Number(params.amountSats),
+        feeRateSatVb,
+        changeAddress: wallet.btcChangeAddress,
+        changeKey,
+        changeKeys,
+        changeSplitCount,
+        preferBunkerChange: wallet.preferBunkerChange !== false,
+        keys: wallet.btcHdKeys,
+        selectedUtxoIds: Array.isArray(params.selectedUtxoIds) ? params.selectedUtxoIds : null,
+        network: settings.network,
+        bip361Phase: settings.bip361Phase,
+        bip360MainnetActive: settings.bip360MainnetActive,
+        opReturnMemo: params.opReturnMemo || '',
+        masterFingerprintHex: wallet.masterFingerprintHex || '',
+      });
+    }
     return buildAndSignBtcTransaction({
       utxos: candidateUtxos,
       toAddress: String(params.toAddress || '').trim(),
       amountSats: Number(params.amountSats),
       feeRateSatVb,
       changeAddress: wallet.btcChangeAddress,
+      changeKey,
+      changeKeys,
+      changeSplitCount,
+      preferBunkerChange: wallet.preferBunkerChange !== false,
       keys: wallet.btcHdKeys,
       selectedUtxoIds: Array.isArray(params.selectedUtxoIds) ? params.selectedUtxoIds : null,
       network: settings.network,
       bip361Phase: settings.bip361Phase,
       bip360MainnetActive: settings.bip360MainnetActive,
       opReturnMemo: params.opReturnMemo || '',
+      masterFingerprintHex: wallet.masterFingerprintHex || '',
     });
   }
 
@@ -676,10 +798,11 @@ export function createWalletController({
     }
 
     if (built.changeSats && built.changeSats > 546) {
-      settings.changeIndex = Number(settings.changeIndex || 0) + 1;
+      const chgStep = Math.max(1, Number(built.usedChangeCount || 1));
+      settings.changeIndex = Number(settings.changeIndex || 0) + chgStep;
       await saveSettings(settings);
-      const rederived = deriveWalletStateFromMnemonic(
-        wallet.mnemonic,
+      const rederived = rederiveActiveWallet(
+        wallet,
         settings.network,
         settings.btcIndex || 0,
         settings.changeIndex
@@ -711,13 +834,19 @@ export function createWalletController({
       case 'LSS_UI_GET_STATE': {
         const hasVault = await hasVaultStored();
         const vaultBlob = hasVault ? await getVaultBlob() : null;
-        const vaultKdfIterations = vaultBlob ? resolveVaultIterations(vaultBlob) : VAULT_PBKDF2_ITERATIONS;
-        const vaultNeedsUpgrade = Boolean(vaultBlob && vaultKdfIterations < VAULT_PBKDF2_ITERATIONS);
-        const passkeyBlob = hasVault ? await storage.getLocal(STORAGE_KEY_PASSKEY_VAULT) : null;
+        const isWatchOnly = Boolean(
+          wallet?.watchOnly || vaultBlob?.mode === 'WATCH_ONLY' || vaultBlob?.mode === 'WATCH_ONLY_HARDENED'
+        );
+        const vaultKdfIterations =
+          !isWatchOnly && vaultBlob ? resolveVaultIterations(vaultBlob) : VAULT_PBKDF2_ITERATIONS;
+        const vaultNeedsUpgrade = Boolean(
+          !isWatchOnly && vaultBlob && vaultKdfIterations < VAULT_PBKDF2_ITERATIONS
+        );
+        const passkeyBlob = hasVault && !isWatchOnly ? await storage.getLocal(STORAGE_KEY_PASSKEY_VAULT) : null;
         const passkeyMeta = publicPasskeyMeta(passkeyBlob);
         const chainSnapshot = wallet ? await fetchChainSnapshot(settings, wallet) : null;
         let aiKeyCount = 0;
-        if (wallet) {
+        if (wallet && !isWatchOnly) {
           try {
             aiKeyCount = (await loadDecryptedAiEntries(wallet)).length;
           } catch (_) {
@@ -726,6 +855,7 @@ export function createWalletController({
         }
         return {
           hasVault,
+          watchOnly: isWatchOnly,
           unlocked: Boolean(wallet),
           hasPasskey: Boolean(passkeyMeta),
           passkeyMeta,
@@ -736,6 +866,112 @@ export function createWalletController({
           settings,
           chainSnapshot,
         };
+      }
+
+      case 'LSS_UI_IMPORT_WATCH_VAULT': {
+        if ((await hasVaultStored()) && msg.forceOverwrite !== true) {
+          throw new Error(
+            'ERR_VAULT_ALREADY_EXISTS: A wallet vault already exists. Reset the existing vault before importing a Watch-Only Cold Vault.'
+          );
+        }
+        let rawExtPub = String(msg.extPub || '').trim();
+        let masterFingerprintHex = String(msg.masterFingerprintHex || '').trim();
+        let pqAddress = String(msg.pqAddress || '').trim();
+        let pqPkHex = String(msg.pqPkHex || '').trim();
+        let requestedNetwork = String(msg.network || '').trim();
+        let preferBunkerChange = msg.preferBunkerChange !== false;
+
+        if (rawExtPub.startsWith('{')) {
+          let parsedJson;
+          try {
+            parsedJson = JSON.parse(rawExtPub);
+          } catch (_) {
+            throw new Error('Invalid Watch-Only Cold Vault JSON');
+          }
+          if (parsedJson.format === 'QT-HARDENED-SHARDS-V1') {
+            const parsedShards = parseHardenedShardBundle(parsedJson);
+            const targetNetwork = requestedNetwork || parsedShards.network || 'mainnet';
+            settings.network = targetNetwork;
+            if (isLiveBitcoinNetwork(targetNetwork)) {
+              settings.btcBackendMode = 'ESPLORA_HTTP';
+              settings.esploraUrl = defaultEsploraUrlForNetwork(targetNetwork);
+            }
+            settings.btcIndex = 0;
+            settings.changeIndex = 0;
+            settings.seedBackedUp = true;
+            await saveSettings(settings);
+
+            const watchBlob = {
+              version: 1,
+              mode: 'WATCH_ONLY_HARDENED',
+              hardenedBundle: parsedJson,
+              masterFingerprintHex: parsedShards.masterFingerprintHex,
+              pqAddress: parsedShards.pqAddress,
+              pqPkHex: parsedShards.pqPkHex,
+              preferBunkerChange: typeof parsedJson.preferBunkerChange === 'boolean' ? parsedJson.preferBunkerChange : preferBunkerChange,
+              btcIndex: 0,
+              changeIndex: 0,
+            };
+            const derived = deriveHardenedWatchOnlyWalletState({
+              bundle: parsedJson,
+              network: targetNetwork,
+              btcIndex: 0,
+              changeIndex: 0,
+              preferBunkerChange: watchBlob.preferBunkerChange,
+            });
+            await storage.setLocal(STORAGE_KEY_VAULT, watchBlob);
+            await storage.setLocal(STORAGE_KEY_PASSKEY_VAULT, null);
+            await setSessionWallet(derived);
+            await notifyChange();
+            return { account: publicAccountView(derived, settings), settings };
+          }
+          rawExtPub = String(parsedJson.extPub || parsedJson.zpub || parsedJson.vpub || parsedJson.xpub || '').trim();
+          if (!masterFingerprintHex && parsedJson.masterFingerprintHex) {
+            masterFingerprintHex = String(parsedJson.masterFingerprintHex).trim();
+          }
+          if (!pqAddress && parsedJson.pqAddress) pqAddress = String(parsedJson.pqAddress).trim();
+          if (!pqPkHex && parsedJson.pqPkHex) pqPkHex = String(parsedJson.pqPkHex).trim();
+          if (!requestedNetwork && parsedJson.network) requestedNetwork = String(parsedJson.network).trim();
+          if (typeof parsedJson.preferBunkerChange === 'boolean') {
+            preferBunkerChange = parsedJson.preferBunkerChange;
+          }
+        }
+
+        const parsedExt = parseExtendedPubKey(rawExtPub);
+        const targetNetwork = requestedNetwork || (parsedExt.isMainnet ? 'mainnet' : 'testnet4');
+        const cleanFp = masterFingerprintHex.replace(/^0x/i, '').toLowerCase();
+        const validFp = /^[0-9a-f]{8}$/.test(cleanFp) ? cleanFp : '';
+
+        settings.network = targetNetwork;
+        if (isLiveBitcoinNetwork(targetNetwork)) {
+          settings.btcBackendMode = 'ESPLORA_HTTP';
+          settings.esploraUrl = defaultEsploraUrlForNetwork(targetNetwork);
+        }
+        settings.btcIndex = 0;
+        settings.changeIndex = 0;
+        settings.seedBackedUp = true;
+        await saveSettings(settings);
+
+        const watchBlob = {
+          version: 1,
+          mode: 'WATCH_ONLY',
+          extPub: rawExtPub,
+          masterFingerprintHex: validFp,
+          pqAddress,
+          pqPkHex,
+          preferBunkerChange,
+          btcIndex: 0,
+          changeIndex: 0,
+        };
+        const derived = deriveWatchOnlyWalletState({
+          ...watchBlob,
+          network: targetNetwork,
+        });
+        await storage.setLocal(STORAGE_KEY_VAULT, watchBlob);
+        await storage.setLocal(STORAGE_KEY_PASSKEY_VAULT, null);
+        await setSessionWallet(derived);
+        await notifyChange();
+        return { account: publicAccountView(derived, settings), settings };
       }
 
       case 'LSS_UI_GENERATE_MNEMONIC':
@@ -789,8 +1025,10 @@ export function createWalletController({
       }
 
       case 'LSS_UI_PASSKEY_ENROLL': {
+        if (wallet?.watchOnly) assertNotWatchOnly(wallet, 'Passkey enrollment');
         const vaultBlob = await getVaultBlob();
         if (!vaultBlob) throw new Error('No wallet initialized');
+        if (vaultBlob.mode === 'WATCH_ONLY' || vaultBlob.mode === 'WATCH_ONLY_HARDENED') assertNotWatchOnly({ watchOnly: true }, 'Passkey enrollment');
         const plain = await decryptVault(vaultBlob, msg.password);
         const btcIdx = Math.max(Number(plain.btcIndex || 0), Number(settings.btcIndex || 0));
         const chgIdx = Math.max(Number(plain.changeIndex || 0), Number(settings.changeIndex || 0));
@@ -836,8 +1074,10 @@ export function createWalletController({
       }
 
       case 'LSS_UI_CHANGE_PASSWORD': {
+        if (wallet?.watchOnly) assertNotWatchOnly(wallet, 'Password change');
         const vaultBlob = await getVaultBlob();
         if (!vaultBlob) throw new Error('No wallet initialized');
+        if (vaultBlob.mode === 'WATCH_ONLY' || vaultBlob.mode === 'WATCH_ONLY_HARDENED') assertNotWatchOnly({ watchOnly: true }, 'Password change');
         const plain = await decryptVault(vaultBlob, msg.currentPassword);
         const newPassword = String(msg.newPassword || '');
         if (newPassword.length < VAULT_MIN_PASSWORD_LEN) {
@@ -866,8 +1106,8 @@ export function createWalletController({
         await touchActivity();
         settings.btcIndex = Number(settings.btcIndex || 0) + 1;
         await saveSettings(settings);
-        const rederived = deriveWalletStateFromMnemonic(
-          wallet.mnemonic,
+        const rederived = rederiveActiveWallet(
+          wallet,
           settings.network,
           settings.btcIndex,
           settings.changeIndex || 0
@@ -996,8 +1236,8 @@ export function createWalletController({
         if (msg.rpcUrl) settings.rpcUrl = String(msg.rpcUrl).trim();
         await saveSettings(settings);
         if (wallet) {
-          const rederived = deriveWalletStateFromMnemonic(
-            wallet.mnemonic,
+          const rederived = rederiveActiveWallet(
+            wallet,
             settings.network,
             settings.btcIndex || 0,
             settings.changeIndex || 0
@@ -1077,8 +1317,92 @@ export function createWalletController({
         return buildBtcTxFromWallet(wallet, settings, msg);
       }
 
+      case 'LSS_UI_BUILD_UNSIGNED_PSBT': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        return buildBtcTxFromWallet(wallet, settings, {
+          ...msg,
+          unsignedOnly: true,
+          allowBunkerSpend: msg.allowBunkerSpend !== undefined ? Boolean(msg.allowBunkerSpend) : Boolean(wallet.watchOnly),
+        });
+      }
+
+      case 'LSS_UI_INSPECT_SIGNED_PSBT': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const inspected = inspectSegwitPsbt(msg.psbt, {
+          network: settings.network,
+          knownKeys: wallet.btcHdKeys || [],
+        });
+        const verified = finalizeAndVerifySignedPsbt(msg.psbt, {
+          network: settings.network,
+        });
+        return {
+          valid: true,
+          txid: verified.txid,
+          vbytes: verified.vbytes,
+          weight: verified.weight,
+          totalInputSats: verified.totalInputSats,
+          totalOutputSats: verified.totalOutputSats,
+          feeSats: verified.feeSats,
+          feeRateSatVb: verified.feeRateSatVb,
+          inputs: inspected.inputs,
+          outputs: inspected.outputs,
+          rawTxHex: verified.rawTxHex,
+        };
+      }
+
+      case 'LSS_UI_BROADCAST_SIGNED_PSBT': {
+        if (!wallet) throw new Error('Wallet locked');
+        await touchActivity();
+        const inspected = inspectSegwitPsbt(msg.psbt, {
+          network: settings.network,
+          knownKeys: wallet.btcHdKeys || [],
+        });
+        const verified = finalizeAndVerifySignedPsbt(msg.psbt, {
+          network: settings.network,
+        });
+        for (const out of verified.outputs || []) {
+          if (out.scriptType !== 'OP_RETURN' && out.address && !out.address.startsWith('UNKNOWN_SCRIPT')) {
+            enforceBip361SendPolicy(out.address, {
+              phase: settings.bip361Phase,
+              network: settings.network,
+              bip360MainnetActive: settings.bip360MainnetActive,
+            });
+          }
+        }
+        const ownChangeOutputs = inspected.outputs.filter((o) => o.isChange);
+        const ownChangeSats = ownChangeOutputs.reduce((s, o) => s + Number(o.valueSats || 0), 0);
+        const externalOutSats = inspected.outputs
+          .filter((o) => !o.belongsToWallet && o.scriptType !== 'OP_RETURN')
+          .reduce((s, o) => s + Number(o.valueSats || 0), 0);
+        const res = await broadcastAndRecordBtcTx(
+          wallet,
+          settings,
+          base,
+          {
+            rawTxHex: verified.rawTxHex,
+            feeSats: verified.feeSats,
+            vbytes: verified.vbytes,
+            amountSats: externalOutSats || verified.totalOutputSats,
+            changeSats: ownChangeSats,
+            usedChangeCount: ownChangeOutputs.length || 1,
+          },
+          { amountSats: externalOutSats || verified.totalOutputSats }
+        );
+        return {
+          ...res,
+          txid: verified.txid,
+          vbytes: verified.vbytes,
+          feeSats: verified.feeSats,
+          feeRateSatVb: verified.feeRateSatVb,
+          outputs: inspected.outputs,
+        };
+      }
+
       case 'LSS_UI_SEND_BTC_L1': {
         if (!wallet) throw new Error('Wallet locked');
+        if (!msg.rawTxHex) assertNotWatchOnly(wallet, 'Direct hot-wallet Bitcoin send');
         await touchActivity();
         const built = msg.rawTxHex ? { rawTxHex: msg.rawTxHex } : await buildBtcTxFromWallet(wallet, settings, msg);
         const res = await broadcastAndRecordBtcTx(wallet, settings, base, built, { amountSats: msg.amountSats });
@@ -1108,6 +1432,7 @@ export function createWalletController({
 
       case 'LSS_UI_EXECUTE_L1_SWAP': {
         if (!wallet) throw new Error('Wallet locked');
+        assertNotWatchOnly(wallet, 'Direct cross-chain swap');
         await touchActivity();
         const quote = msg.quote;
         if (!quote || typeof quote !== 'object') {
@@ -1161,6 +1486,7 @@ export function createWalletController({
 
       case 'LSS_UI_SWEEP_TO_FRESH_SEGWIT': {
         if (!wallet) throw new Error('Wallet locked');
+        assertNotWatchOnly(wallet, 'Direct hot-wallet sweep');
         await touchActivity();
         const snap = await fetchChainSnapshot(settings, wallet);
         const targetType = msg.targetType === 'P2WSH_BUNKER' ? 'P2WSH_BUNKER' : 'P2WPKH';
@@ -1331,6 +1657,7 @@ export function createWalletController({
 
       case 'LSS_UI_SIGN_SEND_PQ_TX': {
         if (!wallet) throw new Error('Wallet locked');
+        assertNotWatchOnly(wallet, 'Quantum Chain transaction signing');
         await touchActivity();
         const draft = Object.assign({}, msg.txDraft || {});
         if (
@@ -1359,10 +1686,12 @@ export function createWalletController({
       }
 
       case 'LSS_UI_EXPORT_MNEMONIC': {
+        if (wallet?.watchOnly) assertNotWatchOnly(wallet, 'Recovery phrase export');
         if (!msg.password) throw new Error('Vault password is required to reveal your recovery phrase');
         if (wallet) await touchActivity();
         const vaultBlob = await getVaultBlob();
         if (!vaultBlob) throw new Error('No wallet initialized');
+        if (vaultBlob.mode === 'WATCH_ONLY' || vaultBlob.mode === 'WATCH_ONLY_HARDENED') assertNotWatchOnly({ watchOnly: true }, 'Recovery phrase export');
         const plain = await decryptVault(vaultBlob, msg.password);
         if (msg.markBackedUp !== false) {
           settings.seedBackedUp = true;
@@ -1753,6 +2082,7 @@ export function createWalletController({
       return handleUiMessage({ type: 'LSS_UI_NEXT_BTC_ADDRESS' });
     }
     if (method === 'buildAndSignPsbt') {
+      assertNotWatchOnly(wallet, 'dApp PSBT signing');
       const safePsbtParams = {
         toAddress: params.toAddress,
         amountSats: params.amountSats,
@@ -1777,6 +2107,7 @@ export function createWalletController({
       return buildBtcTxFromWallet(await ensureSessionLoaded(), settings, safePsbtParams);
     }
     if (method === 'sendBitcoin') {
+      assertNotWatchOnly(wallet, 'dApp Bitcoin send');
       const safeSendParams = {
         toAddress: params.toAddress,
         amountSats: params.amountSats,
@@ -1821,6 +2152,7 @@ export function createWalletController({
       return handleUiMessage({ type: 'LSS_UI_SEND_BTC_L1', rawTxHex, isDappRequest: true });
     }
     if (method === 'signPqMessage') {
+      assertNotWatchOnly(wallet, 'dApp PQ message signing');
       const approved = await requestApproval({
         action: 'SIGN_PQ_MESSAGE',
         origin,
@@ -1832,6 +2164,7 @@ export function createWalletController({
       return signPqMessageWithVault(await ensureSessionLoaded(), params.message || '');
     }
     if (method === 'signPqTransaction') {
+      assertNotWatchOnly(wallet, 'dApp PQ transaction signing');
       const draft = Object.assign({}, params.txDraft || {});
       if (!draft.nonce) {
         const snap = await fetchChainSnapshot(settings, wallet);

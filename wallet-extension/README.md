@@ -1,27 +1,61 @@
-# Quantum Teleport Wallet — Browser Extension (Chrome / Brave MV3)
+# Quantum Teleport Wallet — Chrome / Brave MV3 Extension
 
-Self-custodial Manifest V3 browser wallet supporting:
-- **Self-Custodial Bitcoin L1 (BIP-39 / BIP-84 / BIP-141 / BIP-174 PSBT):** Clean consumer Receive (QR + fresh HD address rotation) and Send flows with optional Developer Mode for Coin Control and raw PSBT inspection.
-- **Native NIST FIPS 205 (`SLH-DSA-SHA2-128s`) Quantum Teleport Chain Accounts (`pq1...` Bech32m):** Zero ECDSA or Ed25519 keys for user accounts or validator block attestations.
-- **BIP 360 (`P2MR`, witness version 2 `bc1z` / `tb1z` / `bcrt1z`):** Key-path removed (`OP_2 <32-byte TapLeaf Merkle Root>`), keyless Tapscript control blocks parity=1, with a **hard mainnet activation lock** preventing accidental `anyone-can-spend` mainnet sends before Bitcoin soft-fork activation.
-- **BIP 361 Migration & Policy Engine:** Classifies UTXOs by quantum exposure (`EXPOSED_LONG` for `P2TR`/reused outputs, `HASH_PROTECTED_UNTIL_SPEND` for fresh `P2WPKH`/`P2WSH`, `P2MR_PQ_READY` for `bcrt1z`), enforces Phase-A/B send blocks against Taproot and legacy `P2PKH`, and builds 1-click migration sweeps to `BIP 360 P2MR` or across the Quantum Teleport bridge (`qtBTC` / `pqBTC`).
-- **`window.quantumTeleportWallet` (with `window.lssPqWallet` alias) DApp Provider:** Injected cleanly in Chrome's `MAIN` world with interactive approval popups.
+**Chrome Web Store:** https://chromewebstore.google.com/detail/quantum-teleport-wallet/ngbiimmchaafpanmfdgeimoohhhmkcbo  
+**Website:** https://teleporter.finance/  
+**Cold Vault & Offline Signer:** https://teleporter.finance/vault/  
+**Exposure Audit:** https://teleporter.finance/audit/  
+**AI Credits (Bitcoin & Lightning):** https://teleporter.finance/ai/  
+**Documentation & Whitepaper:** https://teleporter.finance/docs/ · https://teleporter.finance/docs/whitepaper.html  
+**Privacy Policy:** https://teleporter.finance/site/privacy.html  
+**Support / Security:** support@teleporter.finance · security@teleporter.finance
 
-> **Compliance & Security Scope:** Uses **NIST FIPS 205 (`SLH-DSA-SHA2-128s`)** only (does **not** claim CNSA 2.0 compliance). Native Quantum Chain accounts and validator blocks have zero classical signatures; live Bitcoin L1 UTXOs remain bounded by ECDSA mempool spend-racing once spent until post-quantum Bitcoin Script opcodes activate.
+Self-custodial Manifest V3 Bitcoin-first browser wallet built around **zero-infrastructure security today** and a clear path to **NIST FIPS 205 post-quantum cross-chain settlement** tomorrow.
 
 ---
 
-## Install Locally in Chrome / Brave ("Load Unpacked")
+## Phase 1 — Live Today (Zero Server Custody)
 
-1. Start the local Quantum Teleport Bridge & Settlement Chain server:
-   ```bash
-   node app/demoServer.js
-   ```
-   The UI runs at `http://127.0.0.1:3847`.
+- **Chrome Side Panel Bitcoin Wallet (BIP-39 / BIP-84 / BIP-174):** Clean Receive (QR + fresh HD rotation) and Send flows with RFC 6979 deterministic `secp256k1` signing, strict DER low-S normalization, fresh change addresses, Mainnet & Testnet4 support, and optional Developer Mode for Coin Control and raw PSBT inspection.
+- **Built-In Offline Cold Vault & Hardened 256-bit `P2WSH` Shards (`/vault/`):**
+  - Switch to the **Cold Vault (Offline)** tab to run Chrome purely as a watch-only coordinator with zero private keys and zero `zpub` chain code stored in the browser (`QT-HARDENED-SHARDS-V1`).
+  - Uses isolated hardened paths (`m/84'/coin'/k'/0/0` & `10000+k'/1/0`) and 256-bit SHA-256 `P2WSH` scripts so compromising a single key cannot derive sibling addresses or collapse the vault.
+  - Dust-safe multi-output change splitting (`>= 100,000 sats` per output) spreads holdings across fresh shards automatically.
+  - Sign unsigned `.psbt` files on any offline laptop using the verifiable single-file zero-network HTML signer at https://teleporter.finance/vault/ (matched against its published SHA-256 checksum).
+- **Quantum UTXO Exposure Audit (`/audit/`):** Queries public Esplora history (`spent_txo_count`, script type) to flag Taproot (`P2TR`), Legacy (`P2PKH`), and reused SegWit outputs, with 1-click sweep to fresh `P2WSH` or Native SegWit addresses.
+- **Local AES-256-GCM Vault & Passkey Unlock (`v0.2.7`):** Encrypted inside `chrome.storage.local` via PBKDF2-SHA256 (`600,000` iterations, 10+ char password), `chrome.alarms` auto-lock, and optional WebAuthn PRF biometric Passkey unlock.
+- **Optional Native BTC L1 Swaps & Onramp:** Built-in BTC L1 swap quotes (NEAR Intents 1Click primary, THORChain fallback) and pre-filled Coinbase Onramp URLs with zero bridge lockup.
+- **Optional Bitcoin & Lightning AI Credits (`/ai/`):** Get an instant anonymous PPQ.ai API key, fund balances strictly with Bitcoin L1 or Bitcoin Lightning, monitor balances, and chat across 380+ models with keys encrypted locally.
 
-2. Open **Chrome** or **Brave** and navigate to `chrome://extensions` (or `brave://extensions`).
-3. Toggle **Developer mode** ON (top right).
-4. Click **Load unpacked** and select this `wallet-extension/` folder:
-   `/Library/WebServer/Documents/MachineLearning/trading/PKT-CASH/ETH/test-token/SHAMIRS/LSS-MPC-ECDSA/wallet-extension`
-5. Pin **Quantum Teleport Wallet** from the extensions toolbar menu and click its icon to create or import a 12-word recovery phrase & encrypted vault.
-6. Reload `http://127.0.0.1:3847`, open the **Quantum Chain & PQ Wallet** tab, and click **Connect PQ Extension**.
+> **Version Status:** `v0.2.4` is live on the Chrome Web Store; `v0.2.7` is the current source version in this directory (pending Store review).
+
+---
+
+## Phase 2 — Pre-Launch R&D Roadmap
+
+- **NIST FIPS 205 (`SLH-DSA-SHA2-128s`) Identities (`pq1...`):** Derived deterministically alongside your BIP-84 Bitcoin account from the same local mnemonic for the upcoming pure-hash Quantum Teleport settlement chain.
+- **BIP-360 (`P2MR`, `bc1z` / `tb1z` / `bcrt1z`) & BIP-361 Policy Engine:** Pre-wired for Testnet/Regtest evaluation with a **non-bypassable mainnet safety lock (`ERR_BIP360_MAINNET_NOT_ACTIVATED`)** preventing accidental sends before Bitcoin consensus activates a standardized soft fork.
+- **Quantum Chain & Pure-Hash FRI-STARK Bridge:** Pre-launch R&D (0 BTC locked in staging) — see [docs/QUANTUM_TELEPORT_WHITEPAPER.md](../docs/QUANTUM_TELEPORT_WHITEPAPER.md) for the full architecture and QPORT monetary policy specification.
+
+> **Security & Compliance Scope:** Standardizes exclusively on NIST FIPS 205 (`SLH-DSA-SHA2-128s`) pure-hash signatures for post-quantum authentication. Live Bitcoin L1 UTXOs remain bounded by ECDSA mempool spend-racing at spend time until Bitcoin activates post-quantum Script opcodes.
+
+---
+
+## Reproducible Builds & Checksums
+
+Requires Node.js (`>= 18`) and `zip`:
+
+```bash
+# Build & verify the Chrome MV3 production extension bundle
+node scripts/package-extension.mjs --production --out dist
+cd dist && shasum -a 256 -c SHA256SUMS.txt   # Linux: sha256sum -c SHA256SUMS.txt
+
+# Rebuild the self-contained zero-network offline HTML signer
+node scripts/build-airgap-signer.mjs
+```
+
+## Load Unpacked Locally (Developer Mode)
+
+1. Run `node scripts/package-extension.mjs --production --out dist`.
+2. Open `chrome://extensions` (or `brave://extensions`) and toggle **Developer mode** ON.
+3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.7-production/` (or `wallet-extension/` directly for development).
+4. Pin **Quantum Teleport Wallet** to the toolbar to open the Side Panel.

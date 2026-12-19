@@ -253,6 +253,83 @@ export function ecdsaVerifyDer(pub33Input, msgHash32Input, derSigInput) {
   }
 }
 
+// --- Base58Check & BIP-32 Extended Public Keys (zpub / xpub / vpub / tpub) ---
+
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const BASE58_MAP = new Map(BASE58_ALPHABET.split('').map((c, i) => [c, i]));
+
+const EXT_PUB_VERSIONS = {
+  zpub: { bytes: new Uint8Array([0x04, 0xb2, 0x47, 0x46]), isMainnet: true },
+  xpub: { bytes: new Uint8Array([0x04, 0x88, 0xb2, 0x1e]), isMainnet: true },
+  vpub: { bytes: new Uint8Array([0x04, 0x5f, 0x1c, 0xf6]), isMainnet: false },
+  tpub: { bytes: new Uint8Array([0x04, 0x35, 0x87, 0xcf]), isMainnet: false },
+};
+
+function dsha256Keys(bytes) {
+  return sha256(sha256(bytes));
+}
+
+export function base58CheckEncode(payloadBytes) {
+  const payload = payloadBytes instanceof Uint8Array ? payloadBytes : hexToBytes(payloadBytes);
+  const checksum = dsha256Keys(payload).subarray(0, 4);
+  const full = concatBytes([payload, checksum]);
+  let num = bytesToBigInt(full);
+  const chars = [];
+  while (num > 0n) {
+    chars.push(BASE58_ALPHABET[Number(num % 58n)]);
+    num /= 58n;
+  }
+  chars.reverse();
+  let zeros = 0;
+  while (zeros < full.length && full[zeros] === 0) zeros++;
+  return '1'.repeat(zeros) + chars.join('');
+}
+
+export function base58CheckDecodeRaw(str) {
+  const clean = String(str || '').trim();
+  let val = 0n;
+  for (let i = 0; i < clean.length; i++) {
+    const idx = BASE58_MAP.get(clean[i]);
+    if (idx === undefined) throw new Error(`Invalid Base58 char '${clean[i]}'`);
+    val = val * 58n + BigInt(idx);
+  }
+  const bytes = [];
+  while (val > 0n) {
+    bytes.push(Number(val & 0xffn));
+    val >>= 8n;
+  }
+  bytes.reverse();
+  let zeros = 0;
+  while (zeros < clean.length && clean[zeros] === '1') zeros++;
+  const full = new Uint8Array(zeros + bytes.length);
+  full.set(bytes, zeros);
+  if (full.length < 5) throw new Error('Base58Check payload too short');
+  const payload = full.subarray(0, full.length - 4);
+  const checksum = full.subarray(full.length - 4);
+  const chk = dsha256Keys(payload);
+  for (let i = 0; i < 4; i++) {
+    if (checksum[i] !== chk[i]) throw new Error('Base58Check invalid checksum');
+  }
+  return payload;
+}
+
+export function parseBip32Path(pathStr) {
+  const parts = String(pathStr || '').trim().split('/');
+  if (parts[0] !== 'm') throw new Error(`Invalid BIP-32 path: ${pathStr}`);
+  const indices = [];
+  for (let i = 1; i < parts.length; i++) {
+    const seg = parts[i];
+    if (!seg) continue;
+    const hardened = seg.endsWith("'") || seg.endsWith('h');
+    const rawIdx = parseInt(hardened ? seg.slice(0, -1) : seg, 10);
+    if (!Number.isInteger(rawIdx) || rawIdx < 0 || rawIdx >= 0x80000000) {
+      throw new Error(`Invalid BIP-32 path segment: ${seg}`);
+    }
+    indices.push(hardened ? ((rawIdx | 0x80000000) >>> 0) : (rawIdx >>> 0));
+  }
+  return indices;
+}
+
 // --- Full BIP-32 HD Key Derivation ---
 
 export function bip32MasterFromSeed(seedBytes) {
@@ -265,7 +342,15 @@ export function bip32MasterFromSeed(seedBytes) {
   if (k === 0n || k >= SECP256K1_N) throw new Error('Invalid BIP-32 master key');
   const pubCompressed = compressedPubFromPrivKey(il);
   const fp = hash160(pubCompressed).subarray(0, 4);
-  return { privKey: il, chainCode: ir, pubCompressed, fingerprint: fp, depth: 0 };
+  return {
+    privKey: il,
+    chainCode: ir,
+    pubCompressed,
+    fingerprint: fp,
+    parentFingerprint: new Uint8Array(4),
+    depth: 0,
+    childNumber: 0,
+  };
 }
 
 export function bip32DeriveChild(node, index, hardened = false) {
@@ -290,6 +375,130 @@ export function bip32DeriveChild(node, index, hardened = false) {
     fingerprint: fp,
     parentFingerprint: node.fingerprint,
     depth: node.depth + 1,
+    childNumber: idx,
+  };
+}
+
+export function encodeExtendedPubKey(node, { network = 'mainnet', format } = {}) {
+  if (!node || !node.pubCompressed || !node.chainCode) {
+    throw new Error('encodeExtendedPubKey requires a BIP-32 node with pubCompressed and chainCode');
+  }
+  const hrp = hrpForNetwork(network);
+  const resolvedFmt = format ? String(format).toLowerCase() : (hrp === 'bc' ? 'zpub' : 'vpub');
+  const verInfo = EXT_PUB_VERSIONS[resolvedFmt];
+  if (!verInfo) throw new Error(`Unsupported extended public key format '${resolvedFmt}'`);
+  const parentFp = node.parentFingerprint && node.parentFingerprint.length === 4
+    ? node.parentFingerprint
+    : new Uint8Array(4);
+  const payload = concatBytes([
+    verInfo.bytes,
+    new Uint8Array([Number(node.depth || 0) & 0xff]),
+    parentFp,
+    u32be(Number(node.childNumber || 0) >>> 0),
+    node.chainCode,
+    node.pubCompressed,
+  ]);
+  if (payload.length !== 78) throw new Error(`Invalid extended pubkey payload length: ${payload.length}`);
+  return base58CheckEncode(payload);
+}
+
+export function parseExtendedPubKey(extPubStr) {
+  const payload = base58CheckDecodeRaw(extPubStr);
+  if (payload.length !== 78) {
+    throw new Error(`Invalid extended public key payload length (${payload.length}, expected 78)`);
+  }
+  const verBytes = payload.subarray(0, 4);
+  let matchedFormat = null;
+  let matchedMeta = null;
+  for (const [fmt, meta] of Object.entries(EXT_PUB_VERSIONS)) {
+    if (
+      verBytes[0] === meta.bytes[0] &&
+      verBytes[1] === meta.bytes[1] &&
+      verBytes[2] === meta.bytes[2] &&
+      verBytes[3] === meta.bytes[3]
+    ) {
+      matchedFormat = fmt;
+      matchedMeta = meta;
+      break;
+    }
+  }
+  if (!matchedFormat) {
+    throw new Error(`Unsupported extended public key version prefix: 0x${bytesToHex(verBytes)}`);
+  }
+  const depth = payload[4];
+  const parentFingerprint = payload.subarray(5, 9);
+  const childNumber =
+    ((payload[9] << 24) | (payload[10] << 16) | (payload[11] << 8) | payload[12]) >>> 0;
+  const chainCode = payload.subarray(13, 45);
+  const pubCompressed = payload.subarray(45, 78);
+  decodeCompressedPoint(pubCompressed);
+  const fingerprint = hash160(pubCompressed).subarray(0, 4);
+  return {
+    format: matchedFormat,
+    isMainnet: matchedMeta.isMainnet,
+    networkHint: matchedMeta.isMainnet ? 'mainnet' : 'testnet4',
+    depth,
+    parentFingerprint,
+    parentFingerprintHex: bytesToHex(parentFingerprint),
+    childNumber,
+    chainCode,
+    pubCompressed,
+    fingerprint,
+    fingerprintHex: bytesToHex(fingerprint),
+    privKey: null,
+    watchOnly: true,
+  };
+}
+
+export function bip32DerivePublicChild(pubNode, index) {
+  const idx = Number(index);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= 0x80000000) {
+    throw new Error(`BIP-32 CKDpub only supports non-hardened indices (got ${index})`);
+  }
+  if (!pubNode || !pubNode.pubCompressed || !pubNode.chainCode) {
+    throw new Error('bip32DerivePublicChild requires pubCompressed and chainCode');
+  }
+  const data = concatBytes([pubNode.pubCompressed, u32be(idx >>> 0)]);
+  const I = hmacSha512(pubNode.chainCode, data);
+  const ilNum = bytesToBigInt(I.subarray(0, 32));
+  if (ilNum === 0n || ilNum >= SECP256K1_N) throw new Error('BIP-32 CKDpub derived IL out of range');
+  const parentPt = decodeCompressedPoint(pubNode.pubCompressed);
+  const tweakPt = pointMul(ilNum);
+  const childPt = pointAdd(tweakPt, parentPt);
+  if (!childPt) throw new Error('BIP-32 CKDpub derived point at infinity');
+  const pubCompressed = encodeCompressedPoint(childPt);
+  const chainCode = I.subarray(32, 64);
+  const fingerprint = hash160(pubCompressed).subarray(0, 4);
+  return {
+    privKey: null,
+    chainCode,
+    pubCompressed,
+    fingerprint,
+    parentFingerprint: pubNode.fingerprint,
+    depth: Number(pubNode.depth || 0) + 1,
+    childNumber: idx >>> 0,
+    watchOnly: true,
+  };
+}
+
+export function exportBip84AccountXpub(seed64, opts = {}) {
+  const network = opts.network || 'mainnet';
+  const hrp = hrpForNetwork(network);
+  const coinType = hrp === 'bc' ? 0 : 1;
+  const account = Math.max(0, Number(opts.account || 0));
+  const master = bip32MasterFromSeed(seed64);
+  const masterFingerprintHex = bytesToHex(master.fingerprint);
+  const accountPath = `m/84'/${coinType}'/${account}'`;
+  const acctNode = bip32DerivePath(seed64, accountPath);
+  return {
+    network,
+    coinType,
+    account,
+    accountPath,
+    masterFingerprintHex,
+    zpub: encodeExtendedPubKey(acctNode, { network, format: coinType === 0 ? 'zpub' : 'vpub' }),
+    xpub: encodeExtendedPubKey(acctNode, { network, format: coinType === 0 ? 'xpub' : 'tpub' }),
+    pubCompressedHex: bytesToHex(acctNode.pubCompressed, '0x'),
   };
 }
 
@@ -308,7 +517,7 @@ export function bip32DerivePath(seedBytes, pathStr) {
   return node;
 }
 
-function formatBip84Key(node, { path, change, index, network, hrp }) {
+function formatBip84Key(node, { path, change, index, network, hrp, masterFingerprintHex = '' }) {
   const pubCompressed = node.pubCompressed;
   const pkh20 = hash160(pubCompressed);
   const p2wpkhAddress = segwitEncode(hrp, 0, pkh20);
@@ -318,14 +527,18 @@ function formatBip84Key(node, { path, change, index, network, hrp }) {
   const wsh32 = sha256(p2wshWitnessScript);
   const p2wshAddress = segwitEncode(hrp, 0, wsh32);
 
+  const hasPriv = Boolean(node.privKey && node.privKey.length === 32);
   return {
     path,
+    bip32PathArray: parseBip32Path(path),
+    masterFingerprintHex: String(masterFingerprintHex || '').trim().toLowerCase(),
     change,
     index,
     network,
     hrp,
-    privKey: node.privKey,
-    privKeyHex: bytesToHex(node.privKey, '0x'),
+    watchOnly: !hasPriv,
+    privKey: hasPriv ? node.privKey : null,
+    privKeyHex: hasPriv ? bytesToHex(node.privKey, '0x') : null,
     pubCompressed,
     pubCompressedHex: bytesToHex(pubCompressed, '0x'),
     hash160Hex: bytesToHex(pkh20, '0x'),
@@ -346,8 +559,10 @@ export function deriveBip84AccountKey(seed64, opts = {}) {
   const change = Number(opts.change || 0);
   const index = Number(opts.index || 0);
   const path = `m/84'/${coinType}'/${account}'/${change}/${index}`;
+  const master = bip32MasterFromSeed(seed64);
+  const masterFingerprintHex = bytesToHex(master.fingerprint);
   const node = bip32DerivePath(seed64, path);
-  return formatBip84Key(node, { path, change, index, network, hrp });
+  return formatBip84Key(node, { path, change, index, network, hrp, masterFingerprintHex });
 }
 
 export function deriveBip84Range(seed64, opts = {}) {
@@ -359,13 +574,252 @@ export function deriveBip84Range(seed64, opts = {}) {
   const startIndex = Math.max(0, Number(opts.startIndex || 0));
   const endIndex = Math.max(startIndex, Number(opts.endIndex || 0));
   const branchPath = `m/84'/${coinType}'/${account}'/${change}`;
+  const master = bip32MasterFromSeed(seed64);
+  const masterFingerprintHex = bytesToHex(master.fingerprint);
   const branchNode = bip32DerivePath(seed64, branchPath);
   const out = [];
   for (let index = startIndex; index <= endIndex; index++) {
     const child = bip32DeriveChild(branchNode, index, false);
-    out.push(formatBip84Key(child, { path: `${branchPath}/${index}`, change, index, network, hrp }));
+    out.push(formatBip84Key(child, { path: `${branchPath}/${index}`, change, index, network, hrp, masterFingerprintHex }));
   }
   return out;
+}
+
+export function deriveBip84WatchOnlyRange(extPubStr, opts = {}) {
+  const parsed = parseExtendedPubKey(extPubStr);
+  const resolvedNetwork = opts.network || parsed.networkHint;
+  const hrp = hrpForNetwork(resolvedNetwork);
+  const coinType = hrp === 'bc' ? 0 : 1;
+  const account = Math.max(0, Number(opts.account || 0));
+  const change = Math.max(0, Number(opts.change || 0));
+  const startIndex = Math.max(0, Number(opts.startIndex || 0));
+  const endIndex = Math.max(startIndex, Number(opts.endIndex ?? 20));
+  const masterFingerprintHex = String(opts.masterFingerprintHex || '').trim().toLowerCase();
+  const branchNode = bip32DerivePublicChild(parsed, change);
+  const branchPath = `m/84'/${coinType}'/${account}'/${change}`;
+  const out = [];
+  for (let index = startIndex; index <= endIndex; index++) {
+    const child = bip32DerivePublicChild(branchNode, index);
+    out.push(
+      formatBip84Key(child, {
+        path: `${branchPath}/${index}`,
+        change,
+        index,
+        network: resolvedNetwork,
+        hrp,
+        masterFingerprintHex,
+      })
+    );
+  }
+  return out;
+}
+
+// --- Hardened BIP-84 Shard Isolation (Zero-zpub / Zero Chain Code Watch Bundles) ---
+
+export const HARDENED_CHANGE_SHARD_OFFSET = 10000;
+
+export function deriveHardenedBip84ShardKey(seed64, opts = {}) {
+  const network = opts.network || 'mainnet';
+  const hrp = hrpForNetwork(network);
+  const coinType = hrp === 'bc' ? 0 : 1;
+  const shardIndex = Math.max(0, Number(opts.shardIndex ?? 0));
+  const change = Number(opts.change || 0) === 1 ? 1 : 0;
+  const index = Math.max(0, Number(opts.index || 0));
+  const path = `m/84'/${coinType}'/${shardIndex}'/${change}/${index}`;
+  const master = bip32MasterFromSeed(seed64);
+  const masterFingerprintHex = bytesToHex(master.fingerprint);
+  const node = bip32DerivePath(seed64, path);
+  return {
+    ...formatBip84Key(node, {
+      path,
+      change,
+      index: opts.logicalIndex !== undefined ? Number(opts.logicalIndex) : shardIndex,
+      network,
+      hrp,
+      masterFingerprintHex,
+    }),
+    shardIndex,
+    hardenedShard: true,
+  };
+}
+
+export function deriveHardenedBip84ShardRange(seed64, opts = {}) {
+  const network = opts.network || 'mainnet';
+  const change = Number(opts.change || 0) === 1 ? 1 : 0;
+  const startIndex = Math.max(0, Number(opts.startIndex || 0));
+  const endIndex = Math.max(startIndex, Number(opts.endIndex ?? 19));
+  const out = [];
+  for (let i = startIndex; i <= endIndex; i++) {
+    const shardIndex = change === 1 ? HARDENED_CHANGE_SHARD_OFFSET + i : i;
+    out.push(
+      deriveHardenedBip84ShardKey(seed64, {
+        network,
+        shardIndex,
+        change,
+        index: 0,
+        logicalIndex: i,
+      })
+    );
+  }
+  return out;
+}
+
+function stripPrivateShardFields(k) {
+  return {
+    index: k.index,
+    shardIndex: k.shardIndex,
+    change: k.change,
+    path: k.path,
+    pubCompressedHex: k.pubCompressedHex,
+    p2wpkhAddress: k.p2wpkhAddress,
+    p2wshAddress: k.p2wshAddress,
+    p2wshWitnessScriptHex: k.p2wshWitnessScriptHex,
+    p2wshScriptPubKeyHex: k.p2wshScriptPubKeyHex,
+  };
+}
+
+export function exportHardenedShardBundle(seed64, opts = {}) {
+  const network = opts.network || 'mainnet';
+  const receiveCount = Math.max(1, Math.min(200, Number(opts.receiveCount ?? 25)));
+  const changeCount = Math.max(1, Math.min(200, Number(opts.changeCount ?? 15)));
+  const master = bip32MasterFromSeed(seed64);
+  const masterFingerprintHex = bytesToHex(master.fingerprint);
+  const recv = deriveHardenedBip84ShardRange(seed64, {
+    network,
+    change: 0,
+    startIndex: 0,
+    endIndex: receiveCount - 1,
+  });
+  const chg = deriveHardenedBip84ShardRange(seed64, {
+    network,
+    change: 1,
+    startIndex: 0,
+    endIndex: changeCount - 1,
+  });
+  return {
+    format: 'QT-HARDENED-SHARDS-V1',
+    network,
+    masterFingerprintHex,
+    preferBunkerChange: true,
+    pqAddress: String(opts.pqAddress || '').trim(),
+    pqPkHex: String(opts.pqPkHex || '').trim(),
+    p2mrMerkleRootHex: String(opts.p2mrMerkleRootHex || '').trim(),
+    receiveShards: recv.map(stripPrivateShardFields),
+    changeShards: chg.map(stripPrivateShardFields),
+  };
+}
+
+function validateAndHydrateShard(entry, { expectedChange, network, hrp, masterFingerprintHex }) {
+  if (!entry || typeof entry !== 'object') {
+    throw new Error('ERR_INVALID_HARDENED_SHARD: Shard entry must be an object');
+  }
+  if (entry.privKey || entry.privKeyHex || entry.chainCode || entry.mnemonic || entry.zpub || entry.xpub) {
+    throw new Error('ERR_INVALID_HARDENED_SHARD: Secret or chainCode fields are forbidden in watch-only shard bundles');
+  }
+  const pubHexClean = String(entry.pubCompressedHex || '').trim().replace(/^0x/i, '').toLowerCase();
+  if (!/^(02|03)[0-9a-f]{64}$/.test(pubHexClean)) {
+    throw new Error('ERR_INVALID_HARDENED_SHARD: Invalid compressed pubkey hex');
+  }
+  const pubCompressed = hexToBytes(pubHexClean);
+  decodeCompressedPoint(pubCompressed);
+
+  const pkh20 = hash160(pubCompressed);
+  const expectedP2wpkh = segwitEncode(hrp, 0, pkh20);
+  const expectedWitnessScript = concatBytes([new Uint8Array([33]), pubCompressed, new Uint8Array([0xac])]);
+  const expectedWitnessHex = bytesToHex(expectedWitnessScript).toLowerCase();
+  const wsh32 = sha256(expectedWitnessScript);
+  const expectedP2wsh = segwitEncode(hrp, 0, wsh32);
+  const expectedWshSpkHex = '0020' + bytesToHex(wsh32).toLowerCase();
+
+  if (entry.p2wpkhAddress && entry.p2wpkhAddress !== expectedP2wpkh) {
+    throw new Error(`ERR_INVALID_HARDENED_SHARD: p2wpkhAddress mismatch at shard index ${entry.index}`);
+  }
+  if (entry.p2wshAddress && entry.p2wshAddress !== expectedP2wsh) {
+    throw new Error(`ERR_INVALID_HARDENED_SHARD: p2wshAddress mismatch at shard index ${entry.index}`);
+  }
+  if (entry.p2wshWitnessScriptHex && String(entry.p2wshWitnessScriptHex).toLowerCase() !== expectedWitnessHex) {
+    throw new Error(`ERR_INVALID_HARDENED_SHARD: p2wshWitnessScriptHex mismatch at shard index ${entry.index}`);
+  }
+  if (entry.p2wshScriptPubKeyHex && String(entry.p2wshScriptPubKeyHex).toLowerCase() !== expectedWshSpkHex) {
+    throw new Error(`ERR_INVALID_HARDENED_SHARD: p2wshScriptPubKeyHex mismatch at shard index ${entry.index}`);
+  }
+
+  const index = Math.max(0, Number(entry.index ?? 0));
+  const shardIndex = Math.max(0, Number(entry.shardIndex ?? (expectedChange === 1 ? HARDENED_CHANGE_SHARD_OFFSET + index : index)));
+  const coinType = hrp === 'bc' ? 0 : 1;
+  const path = String(entry.path || `m/84'/${coinType}'/${shardIndex}'/${expectedChange}/0`).trim();
+  const bip32PathArray = parseBip32Path(path);
+
+  return {
+    path,
+    bip32PathArray,
+    masterFingerprintHex,
+    change: expectedChange,
+    index,
+    shardIndex,
+    hardenedShard: true,
+    network,
+    hrp,
+    watchOnly: true,
+    privKey: null,
+    privKeyHex: null,
+    pubCompressed,
+    pubCompressedHex: '0x' + pubHexClean,
+    hash160Hex: bytesToHex(pkh20, '0x'),
+    p2wpkhAddress: expectedP2wpkh,
+    p2wpkhScriptPubKeyHex: '0014' + bytesToHex(pkh20),
+    p2wshAddress: expectedP2wsh,
+    p2wshWitnessScript: expectedWitnessScript,
+    p2wshWitnessScriptHex: expectedWitnessHex,
+    p2wshScriptPubKeyHex: expectedWshSpkHex,
+  };
+}
+
+export function parseHardenedShardBundle(input) {
+  let obj = input;
+  if (typeof input === 'string') {
+    try {
+      obj = JSON.parse(input.trim());
+    } catch (_) {
+      throw new Error('ERR_INVALID_HARDENED_SHARD: Invalid JSON bundle');
+    }
+  }
+  if (!obj || typeof obj !== 'object' || obj.format !== 'QT-HARDENED-SHARDS-V1') {
+    throw new Error('ERR_INVALID_HARDENED_SHARD: Expected format QT-HARDENED-SHARDS-V1');
+  }
+  if (obj.chainCode || obj.privKey || obj.privKeyHex || obj.mnemonic || obj.zpub || obj.xpub || obj.vpub || obj.tpub) {
+    throw new Error('ERR_INVALID_HARDENED_SHARD: Bundle must not contain extended keys, chain codes, or secrets');
+  }
+  if (!Array.isArray(obj.receiveShards) || obj.receiveShards.length === 0) {
+    throw new Error('ERR_INVALID_HARDENED_SHARD: Missing receiveShards');
+  }
+  if (!Array.isArray(obj.changeShards) || obj.changeShards.length === 0) {
+    throw new Error('ERR_INVALID_HARDENED_SHARD: Missing changeShards');
+  }
+
+  const network = String(obj.network || 'mainnet').trim();
+  const hrp = hrpForNetwork(network);
+  const cleanFp = String(obj.masterFingerprintHex || '').trim().replace(/^0x/i, '').toLowerCase();
+  const masterFingerprintHex = /^[0-9a-f]{8}$/.test(cleanFp) ? cleanFp : '';
+
+  const recvKeys = obj.receiveShards.map((s) =>
+    validateAndHydrateShard(s, { expectedChange: 0, network, hrp, masterFingerprintHex })
+  );
+  const chgKeys = obj.changeShards.map((s) =>
+    validateAndHydrateShard(s, { expectedChange: 1, network, hrp, masterFingerprintHex })
+  );
+
+  return {
+    format: obj.format,
+    network,
+    masterFingerprintHex,
+    preferBunkerChange: obj.preferBunkerChange !== false,
+    pqAddress: String(obj.pqAddress || '').trim(),
+    pqPkHex: String(obj.pqPkHex || '').trim(),
+    p2mrMerkleRootHex: String(obj.p2mrMerkleRootHex || '').trim(),
+    recvKeys,
+    chgKeys,
+  };
 }
 
 export function deriveSingleUseBtcKeys(masterSeed, index = 0, network = 'bip360-simnet') {

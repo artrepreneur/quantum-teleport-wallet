@@ -14,7 +14,14 @@ import {
   validateBip39Mnemonic,
 } from './bip39_english.js';
 import { slhKeygen, slhSign } from './slh_dsa_128s.js';
-import { deriveBip84AccountKey, deriveBip84Range } from './btc_keys.js';
+import {
+  deriveBip84AccountKey,
+  deriveBip84Range,
+  deriveBip84WatchOnlyRange,
+  exportBip84AccountXpub,
+  parseExtendedPubKey,
+  parseHardenedShardBundle,
+} from './btc_keys.js';
 import { buildDefaultWalletP2mrTree, encodeP2mrAddress } from './bip360_bip361.js';
 
 export function generateMnemonic12() {
@@ -63,16 +70,21 @@ export function deriveWalletStateFromMnemonic(
   const btcKeys = recvKeys[receiveIdx];
   const btcChangeKeys = chgKeys[internalIdx];
   const btcHdKeys = [...recvKeys, ...chgKeys];
+  const xpubInfo = exportBip84AccountXpub(masterSeed, { network, account: 0 });
 
   // BIP 360 P2MR script tree & witness v2 address (parity-1 control blocks, no Taproot internal key)
   const p2mrTree = buildDefaultWalletP2mrTree(hexToBytes(slhKeys.pkHex), btcKeys.pubCompressed);
   const p2mrOut = encodeP2mrAddress(p2mrTree.root32, network);
 
   return {
+    watchOnly: false,
     mnemonic: norm,
     network,
     btcIndex: receiveIdx,
     changeIndex: internalIdx,
+    masterFingerprintHex: xpubInfo.masterFingerprintHex,
+    accountZpub: xpubInfo.zpub,
+    accountXpub: xpubInfo.xpub,
     pqAddress: slhKeys.pqAddress,
     pqPkHex: slhKeys.pkHex,
     pqSkHex: slhKeys.skHex,
@@ -81,6 +93,8 @@ export function deriveWalletStateFromMnemonic(
     btcP2wshAddress: btcKeys.p2wshAddress,
     btcPubCompressedHex: btcKeys.pubCompressedHex,
     btcChangeAddress: btcChangeKeys.p2wpkhAddress,
+    btcChangeP2wpkhAddress: btcChangeKeys.p2wpkhAddress,
+    btcChangeP2wshAddress: btcChangeKeys.p2wshAddress,
     btcChangePath: btcChangeKeys.path,
     btcHdKeys,
     p2mrAddress: p2mrOut.address,
@@ -94,6 +108,171 @@ export function deriveWalletStateFromMnemonic(
       leafHashHex: l.leafHashHex,
       merklePathHex: l.merklePathHex,
     })),
+  };
+}
+
+export function deriveWatchOnlyWalletState({
+  extPub,
+  masterFingerprintHex = '',
+  pqAddress = '',
+  pqPkHex = '',
+  network = '',
+  btcIndex = 0,
+  changeIndex = 0,
+  preferBunkerChange = true,
+}) {
+  const cleanExtPub = String(extPub || '').trim();
+  const parsed = parseExtendedPubKey(cleanExtPub);
+  const resolvedNetwork = String(network || '').trim() || parsed.networkHint;
+  const receiveIdx = Math.max(0, Number(btcIndex || 0));
+  const internalIdx = Math.max(0, Number(changeIndex || 0));
+  const cleanFp = String(masterFingerprintHex || '').trim().replace(/^0x/i, '').toLowerCase();
+  const validFp = /^[0-9a-f]{8}$/.test(cleanFp) ? cleanFp : '';
+
+  const maxRecvLookahead = Math.max(20, receiveIdx + 20);
+  const maxChgLookahead = Math.max(10, internalIdx + 10);
+  const recvKeys = deriveBip84WatchOnlyRange(cleanExtPub, {
+    network: resolvedNetwork,
+    account: 0,
+    change: 0,
+    startIndex: 0,
+    endIndex: maxRecvLookahead,
+    masterFingerprintHex: validFp,
+  });
+  const chgKeys = deriveBip84WatchOnlyRange(cleanExtPub, {
+    network: resolvedNetwork,
+    account: 0,
+    change: 1,
+    startIndex: 0,
+    endIndex: maxChgLookahead,
+    masterFingerprintHex: validFp,
+  });
+
+  const btcKeys = recvKeys[receiveIdx];
+  const btcChangeKeys = chgKeys[internalIdx];
+  const btcHdKeys = [...recvKeys, ...chgKeys];
+  const useBunker = preferBunkerChange !== false;
+
+  const cleanPqPk = String(pqPkHex || '').trim().replace(/^0x/i, '');
+  let p2mrAddress = '';
+  let p2mrMerkleRootHex = '';
+  let p2mrScriptPubKeyHex = '';
+  let p2mrLeaves = [];
+  if (/^[0-9a-f]{64}$/i.test(cleanPqPk)) {
+    const p2mrTree = buildDefaultWalletP2mrTree(hexToBytes(cleanPqPk), btcKeys.pubCompressed);
+    const p2mrOut = encodeP2mrAddress(p2mrTree.root32, resolvedNetwork);
+    p2mrAddress = p2mrOut.address;
+    p2mrMerkleRootHex = p2mrOut.merkleRootHex;
+    p2mrScriptPubKeyHex = p2mrOut.scriptPubKeyHex;
+    p2mrLeaves = p2mrTree.leaves.map((l) => ({
+      index: l.index,
+      label: l.label,
+      leafVersion: l.leafVersion,
+      scriptHex: l.scriptHex,
+      leafHashHex: l.leafHashHex,
+      merklePathHex: l.merklePathHex,
+    }));
+  }
+
+  return {
+    watchOnly: true,
+    watchMode: 'XPUB',
+    mnemonic: null,
+    extPub: cleanExtPub,
+    extPubFormat: parsed.format,
+    masterFingerprintHex: validFp,
+    preferBunkerChange: useBunker,
+    network: resolvedNetwork,
+    btcIndex: receiveIdx,
+    changeIndex: internalIdx,
+    pqAddress: String(pqAddress || '').trim(),
+    pqPkHex: cleanPqPk ? `0x${cleanPqPk.toLowerCase()}` : '',
+    pqSkHex: null,
+    btcPath: btcKeys.path,
+    btcP2wpkhAddress: btcKeys.p2wpkhAddress,
+    btcP2wshAddress: btcKeys.p2wshAddress,
+    btcPubCompressedHex: btcKeys.pubCompressedHex,
+    btcChangeAddress: useBunker ? btcChangeKeys.p2wshAddress : btcChangeKeys.p2wpkhAddress,
+    btcChangeP2wpkhAddress: btcChangeKeys.p2wpkhAddress,
+    btcChangeP2wshAddress: btcChangeKeys.p2wshAddress,
+    btcChangePath: btcChangeKeys.path,
+    btcHdKeys,
+    p2mrAddress,
+    p2mrMerkleRootHex,
+    p2mrScriptPubKeyHex,
+    p2mrLeaves,
+  };
+}
+
+export function deriveHardenedWatchOnlyWalletState({
+  bundle,
+  network = '',
+  btcIndex = 0,
+  changeIndex = 0,
+  preferBunkerChange = true,
+}) {
+  const parsed = parseHardenedShardBundle(bundle);
+  const resolvedNetwork = String(network || '').trim() || parsed.network;
+  const recvKeys = parsed.recvKeys;
+  const chgKeys = parsed.chgKeys;
+  const receiveIdx = Math.max(0, Math.min(recvKeys.length - 1, Number(btcIndex || 0)));
+  const internalIdx = Math.max(0, Math.min(chgKeys.length - 1, Number(changeIndex || 0)));
+  const btcKeys = recvKeys[receiveIdx];
+  const btcChangeKeys = chgKeys[internalIdx];
+  const btcHdKeys = [...recvKeys, ...chgKeys];
+  const useBunker = preferBunkerChange !== false;
+
+  const cleanPqPk = String(parsed.pqPkHex || '').trim().replace(/^0x/i, '');
+  let p2mrAddress = '';
+  let p2mrMerkleRootHex = '';
+  let p2mrScriptPubKeyHex = '';
+  let p2mrLeaves = [];
+  if (/^[0-9a-f]{64}$/i.test(cleanPqPk)) {
+    const p2mrTree = buildDefaultWalletP2mrTree(hexToBytes(cleanPqPk), btcKeys.pubCompressed);
+    const p2mrOut = encodeP2mrAddress(p2mrTree.root32, resolvedNetwork);
+    p2mrAddress = p2mrOut.address;
+    p2mrMerkleRootHex = p2mrOut.merkleRootHex;
+    p2mrScriptPubKeyHex = p2mrOut.scriptPubKeyHex;
+    p2mrLeaves = p2mrTree.leaves.map((l) => ({
+      index: l.index,
+      label: l.label,
+      leafVersion: l.leafVersion,
+      scriptHex: l.scriptHex,
+      leafHashHex: l.leafHashHex,
+      merklePathHex: l.merklePathHex,
+    }));
+  }
+
+  return {
+    watchOnly: true,
+    watchMode: 'HARDENED_SHARDS',
+    hardenedBundle: typeof bundle === 'string' ? JSON.parse(bundle) : bundle,
+    shardReceiveCount: recvKeys.length,
+    shardChangeCount: chgKeys.length,
+    mnemonic: null,
+    extPub: '',
+    extPubFormat: 'hardened-shards',
+    masterFingerprintHex: parsed.masterFingerprintHex,
+    preferBunkerChange: useBunker,
+    network: resolvedNetwork,
+    btcIndex: receiveIdx,
+    changeIndex: internalIdx,
+    pqAddress: parsed.pqAddress,
+    pqPkHex: cleanPqPk ? `0x${cleanPqPk.toLowerCase()}` : '',
+    pqSkHex: null,
+    btcPath: btcKeys.path,
+    btcP2wpkhAddress: btcKeys.p2wpkhAddress,
+    btcP2wshAddress: btcKeys.p2wshAddress,
+    btcPubCompressedHex: btcKeys.pubCompressedHex,
+    btcChangeAddress: useBunker ? btcChangeKeys.p2wshAddress : btcChangeKeys.p2wpkhAddress,
+    btcChangeP2wpkhAddress: btcChangeKeys.p2wpkhAddress,
+    btcChangeP2wshAddress: btcChangeKeys.p2wshAddress,
+    btcChangePath: btcChangeKeys.path,
+    btcHdKeys,
+    p2mrAddress,
+    p2mrMerkleRootHex,
+    p2mrScriptPubKeyHex,
+    p2mrLeaves,
   };
 }
 

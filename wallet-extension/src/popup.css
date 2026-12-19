@@ -910,6 +910,21 @@ textarea {
   color: var(--q-accent-text);
   border-color: var(--q-accent);
 }
+.dropzone {
+  border: 1.5px dashed var(--q-border-strong);
+  border-radius: var(--q-radius-control);
+  padding: 10px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--q-text-muted);
+  background: var(--q-canvas);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.dropzone.drag-over {
+  border-color: var(--q-accent);
+  background: var(--q-surface-raised);
+  color: var(--q-text);
+}
 
 .unit-switch {
   display: inline-flex;

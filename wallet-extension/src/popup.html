@@ -52,9 +52,10 @@
         </div>
 
         <div class="card">
-          <div class="tab-mini">
-            <button type="button" class="tab-mini-btn active" id="setup-mode-create">Create New Wallet</button>
+          <div class="tab-mini seg-3">
+            <button type="button" class="tab-mini-btn active" id="setup-mode-create">Create New</button>
             <button type="button" class="tab-mini-btn" id="setup-mode-import">Import 12 Words</button>
+            <button type="button" class="tab-mini-btn" id="setup-mode-watch">Cold Vault (Offline)</button>
           </div>
 
           <div id="setup-create-box">
@@ -78,16 +79,41 @@
             </label>
           </div>
 
+          <div id="setup-watch-box" class="hidden">
+            <div class="callout-mini" style="margin-bottom:8px;">
+              <strong>3-Step Air-Gapped Setup (Zero Keys in Chrome):</strong><br/>
+              1. <a href="https://teleporter.finance/vault/" target="_blank" rel="noopener noreferrer">Download Offline Air-Gap Signer + SHA-256 &#8599;</a> &amp; copy to USB.<br/>
+              2. Open it offline, generate/load your seed, and export <strong>Hardened Shards JSON</strong>.<br/>
+              3. Drop that public-only JSON file below (zero <span class="mono">zpub</span> chain code, zero private keys).
+            </div>
+            <div class="dropzone" id="setup-watch-dropzone">
+              <div>Drop <span class="mono">qt-hardened-shards.json</span> or <span class="mono">qt-watch-vault.json</span> from USB here</div>
+              <input type="file" id="setup-watch-file" accept=".json,.txt,application/json" style="margin-top:6px;" />
+            </div>
+            <label class="field-label" style="margin-top:8px;">Or Paste Hardened Shards JSON (Recommended) / zpub / vpub
+              <textarea id="setup-watch-extpub" rows="3" class="mono" placeholder="Hardened Shards JSON (Recommended — Zero zpub) OR zpub / vpub / xpub"></textarea>
+            </label>
+            <label class="field-label" style="margin-top:8px;">Master Fingerprint (optional, 8 hex chars — auto-filled for JSON)
+              <input type="text" id="setup-watch-fp" class="mono" maxlength="8" placeholder="e.g. a1b2c3d4" autocomplete="off" />
+            </label>
+            <label class="check-row" style="margin-top:8px;">
+              <input type="checkbox" id="setup-watch-bunker-change" checked />
+              <span>Route change to fresh 256-bit SHA-256 P2WSH Quantum Bunker addresses (recommended)</span>
+            </label>
+          </div>
+
           <form id="setup-form" class="stack-form" style="margin-top:10px;">
-            <label class="field-label">
-              Create Vault Password (min 10 characters)
-              <input type="password" id="setup-password" minlength="10" placeholder="Create password" required />
-            </label>
-            <label class="field-label">
-              Confirm Password
-              <input type="password" id="setup-password-confirm" minlength="10" placeholder="Repeat password" required />
-            </label>
-            <button type="submit" class="btn btn-primary">Create &amp; Encrypt Wallet</button>
+            <div id="setup-password-wrap" class="stack-form">
+              <label class="field-label">
+                Create Vault Password (min 10 characters)
+                <input type="password" id="setup-password" minlength="10" placeholder="Create password" required />
+              </label>
+              <label class="field-label">
+                Confirm Password
+                <input type="password" id="setup-password-confirm" minlength="10" placeholder="Repeat password" required />
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary" id="setup-submit-btn">Create &amp; Encrypt Wallet</button>
           </form>
         </div>
       </div>
@@ -249,7 +275,7 @@
                 <div class="token-left">
                   <span class="token-icon token-btc">&#8383;</span>
                   <div class="token-meta">
-                    <div class="token-name">Bitcoin <span class="token-tag">Hot Wallet</span></div>
+                    <div class="token-name">Bitcoin <span class="token-tag" id="asset-btc-mode-tag">Hot Wallet</span></div>
                     <div class="token-sub" id="asset-btc-addr-short">SegWit L1 &bull; --</div>
                   </div>
                 </div>
@@ -457,7 +483,7 @@
             </div>
           </div>
 
-          <!-- 2. BUY AI CREDITS WITH BTC, LIGHTNING, SOL OR ETH -->
+          <!-- 2. BUY AI CREDITS WITH BITCOIN & LIGHTNING -->
           <div class="card">
             <div class="card-title-row">
               <span>Fund AI Balance</span>
@@ -469,12 +495,6 @@
                 <select id="ai-pay-rail">
                   <option value="btc">Bitcoin L1 (BTC &middot; $10 min)</option>
                   <option value="btc-lightning">Bitcoin Lightning ($1 min)</option>
-                  <option value="sol">Solana (SOL &middot; $12 min)</option>
-                  <option value="sol-usdc">Solana (USDC &middot; $12 min)</option>
-                  <option value="eth">Ethereum (ETH &middot; $12 min)</option>
-                  <option value="eth-usdc">Ethereum (USDC &middot; $12 min)</option>
-                  <option value="base-eth">Base (ETH &middot; $12 min)</option>
-                  <option value="base-usdc">Base (USDC &middot; $12 min)</option>
                 </select>
               </label>
               <label class="field-label">Amount (USD)
@@ -712,8 +732,54 @@
                   Estimated fee ~0.00000800 BTC ($0.76 USD). Funds remain self-custodial.
                 </div>
 
-                <button type="submit" class="btn btn-primary">Send Bitcoin</button>
+                <button type="submit" class="btn btn-primary" id="btc-send-submit-btn">Send Bitcoin</button>
               </form>
+
+              <div class="card hidden" id="airgap-psbt-card" style="margin-top:10px;">
+                <div class="card-title-row">
+                  <span>Air-Gapped BIP-174 PSBT Flow</span>
+                  <span class="pill pill-info">0 Keys in Browser</span>
+                </div>
+
+                <label class="field-label" style="margin-bottom:8px;">Split Change Across Fresh P2WSH Shards
+                  <select id="airgap-change-splits">
+                    <option value="1">1 address (Standard)</option>
+                    <option value="2">2 shards (&ge;100,000 sats/ea)</option>
+                    <option value="3">3 shards (&ge;100,000 sats/ea)</option>
+                    <option value="4">4 shards (&ge;100,000 sats/ea)</option>
+                    <option value="5">5 shards (&ge;100,000 sats/ea)</option>
+                  </select>
+                </label>
+
+                <div id="airgap-unsigned-box" class="hidden" style="margin-bottom:10px; padding-bottom:10px; border-bottom:1px solid var(--q-border);">
+                  <div class="eyebrow" style="margin-bottom:4px;">Step 1 &bull; Export Unsigned PSBT to Offline Signer</div>
+                  <div class="muted" id="airgap-unsigned-summary" style="margin-bottom:6px;">--</div>
+                  <div class="qr-frame" style="margin-bottom:6px;">
+                    <div id="airgap-unsigned-qr" class="qr-box" aria-label="Unsigned PSBT QR code"></div>
+                  </div>
+                  <textarea id="airgap-unsigned-b64" class="mono" rows="3" readonly aria-label="Unsigned PSBT Base64"></textarea>
+                  <div class="btn-pair" style="margin-top:6px;">
+                    <button type="button" class="btn btn-primary btn-sm" id="airgap-download-psbt-btn">Download .psbt File</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="airgap-copy-psbt-btn">Copy PSBT Base64</button>
+                  </div>
+                </div>
+
+                <div id="airgap-signed-box" class="stack-form">
+                  <div class="eyebrow">Step 2 &bull; Import Signed PSBT &amp; Broadcast</div>
+                  <div class="dropzone" id="airgap-signed-dropzone">
+                    <div>Drop signed <span class="mono">.psbt</span> file from USB here or click to browse</div>
+                    <input type="file" id="airgap-signed-file" accept=".psbt,.txt,application/octet-stream" style="margin-top:6px;" />
+                  </div>
+                  <label class="field-label">Or Paste Signed PSBT (Base64 / Hex)
+                    <textarea id="airgap-signed-input" class="mono" rows="3" placeholder="cHNidP8..."></textarea>
+                  </label>
+                  <div class="btn-pair">
+                    <button type="button" class="btn btn-secondary btn-sm" id="airgap-verify-signed-btn">Verify Signed PSBT</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="airgap-broadcast-btn" disabled>Broadcast Signed TX</button>
+                  </div>
+                  <pre class="details-pre hidden" id="airgap-signed-preview"></pre>
+                </div>
+              </div>
 
               <div class="confirm-card hidden" id="btc-send-confirm-card">
                 <div class="card-title-row" style="margin-bottom:4px;">
@@ -792,7 +858,7 @@
             </div>
 
             <div class="callout-warn hidden" id="bridge-pq-offline-note" style="margin-bottom:10px;">
-              Quantum Chain wrap/unwrap opens in Phase 2 Public Testnet. Bitcoin L1 Receive, Send, Exposure Audit, and Native BTC L1 Swaps (THORChain) are live today.
+              Quantum Chain wrap/unwrap is in pre-launch R&amp;D (Phase 2). Bitcoin L1 Receive, Send, Hardened Cold Vault (offline PSBT), Exposure Audit, and Native BTC L1 Swaps (NEAR Intents / THORChain) are live today.
             </div>
 
             <!-- WRAP -->
@@ -837,7 +903,7 @@
             <div id="bridge-panel-swap" class="hidden">
               <div class="tab-mini" id="swap-rail-tabs" style="margin-bottom:8px;">
                 <button type="button" class="tab-mini-btn active" data-swap-rail="pq">Quantum Chain Swap (0.15%)</button>
-                <button type="button" class="tab-mini-btn" data-swap-rail="l1">Native BTC L1 Swap (THORChain)</button>
+                <button type="button" class="tab-mini-btn" data-swap-rail="l1">Native BTC L1 Swap (NEAR / THOR)</button>
               </div>
 
               <div id="swap-subpanel-pq">
@@ -1136,9 +1202,26 @@
             </div>
           </div>
 
-          <div class="card">
+          <div class="card hidden" id="settings-cold-vault-card">
             <div class="card-title-row">
-              <span>Passkey / Biometric Unlock</span>
+              <span>Watch-Only Cold Vault</span>
+              <span class="pill pill-ok" id="settings-cold-mode-pill">0 Private Keys</span>
+            </div>
+            <p class="muted" id="settings-cold-desc" style="margin:0 0 8px;">
+              This browser only holds public keys to generate single-use <span class="mono">P2WSH</span> Quantum Bunker addresses and build unsigned BIP-174 PSBTs.
+            </p>
+            <div class="addr-row">
+              <div>
+                <div class="addr-label" id="settings-cold-key-lbl">Account Extended Public Key</div>
+                <div class="addr-val mono" id="settings-cold-extpub" style="word-break:break-all;">--</div>
+              </div>
+              <button type="button" class="btn-copy" id="settings-cold-copy-btn">Copy</button>
+            </div>
+            <div class="muted mono" id="settings-cold-fp" style="margin-top:6px;">Master Fingerprint: --</div>
+            <div class="muted mono" id="settings-cold-shards" style="margin-top:4px;"></div>
+          </div>
+
+          <div class="card" id="settings-passkey-card">
               <span class="pill pill-net" id="settings-passkey-pill">Not Set</span>
             </div>
             <p class="muted" id="settings-passkey-desc" style="margin:0 0 8px;">
@@ -1153,7 +1236,7 @@
             </button>
           </div>
 
-          <div class="card">
+          <div class="card" id="settings-password-card">
             <div class="card-title-row">
               <span>Vault Password &amp; Encryption</span>
               <span class="pill pill-ok" id="settings-kdf-pill">PBKDF2 600k</span>
@@ -1175,7 +1258,7 @@
             </form>
           </div>
 
-          <div class="card">
+          <div class="card" id="settings-seed-card">
             <div class="card-title-row">
               <span>Secret Recovery Phrase (12 Words)</span>
               <span class="pill" id="settings-backup-pill">Saved</span>

@@ -31,7 +31,7 @@ function showOnlyView(viewId) {
   }
   const inMain = viewId === 'view-main';
   document.getElementById('hdr-settings-btn').classList.toggle('hidden', !inMain);
-  document.getElementById('hdr-lock-btn').classList.toggle('hidden', !inMain);
+  document.getElementById('hdr-lock-btn').classList.toggle('hidden', !inMain || Boolean(cachedAccount?.watchOnly));
 }
 
 function formatUnits(units, decimals = 8) {
@@ -66,6 +66,24 @@ let cachedAiRails = {};
 let cachedAiCatalog = null;
 let cachedAiChatHistory = [];
 let cachedAiKeyRevealed = '';
+let lastUnsignedPsbtB64 = '';
+let lastUnsignedPsbtTxid = '';
+let verifiedSignedPsbt = '';
+let watchReceiveDefaulted = false;
+
+function base64ToUint8Array(b64) {
+  const clean = String(b64 || '').trim().replace(/\s+/g, '');
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function uint8ArrayToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
 
 function isTopFullScreen() {
   const p = new URLSearchParams(window.location.search);
@@ -993,6 +1011,58 @@ function renderMainState(state) {
   if (pkEnrollForm) pkEnrollForm.classList.toggle('hidden', Boolean(state.hasPasskey));
   if (pkDisableBtn) pkDisableBtn.classList.toggle('hidden', !state.hasPasskey);
 
+  const isWatchOnly = Boolean(account.watchOnly);
+  if (isWatchOnly && !watchReceiveDefaulted) {
+    activeReceiveType = 'bunker';
+    watchReceiveDefaulted = true;
+  } else if (!isWatchOnly) {
+    watchReceiveDefaulted = false;
+  }
+  const hdrLockBtn = document.getElementById('hdr-lock-btn');
+  if (hdrLockBtn) hdrLockBtn.classList.toggle('hidden', isWatchOnly);
+  const btcModeTag = document.getElementById('asset-btc-mode-tag');
+  if (btcModeTag) btcModeTag.textContent = isWatchOnly ? 'Cold Vault (Watch-Only)' : 'Hot Wallet';
+  const sendSubmitBtn = document.getElementById('btc-send-submit-btn');
+  if (sendSubmitBtn) sendSubmitBtn.textContent = isWatchOnly ? 'Build Unsigned PSBT (Air-Gapped)' : 'Send Bitcoin';
+  const airgapCard = document.getElementById('airgap-psbt-card');
+  if (airgapCard) airgapCard.classList.toggle('hidden', !isWatchOnly && !lastUnsignedPsbtB64);
+
+  const coldCard = document.getElementById('settings-cold-vault-card');
+  const pkCard = document.getElementById('settings-passkey-card');
+  const pwCard = document.getElementById('settings-password-card');
+  const seedCard = document.getElementById('settings-seed-card');
+  if (coldCard) coldCard.classList.toggle('hidden', !isWatchOnly);
+  if (pkCard) pkCard.classList.toggle('hidden', isWatchOnly);
+  if (pwCard) pwCard.classList.toggle('hidden', isWatchOnly);
+  if (seedCard) seedCard.classList.toggle('hidden', isWatchOnly);
+  if (isWatchOnly) {
+    const isHardened = account.watchMode === 'HARDENED_SHARDS';
+    const modePill = document.getElementById('settings-cold-mode-pill');
+    const descEl = document.getElementById('settings-cold-desc');
+    const keyLbl = document.getElementById('settings-cold-key-lbl');
+    const extEl = document.getElementById('settings-cold-extpub');
+    const fpEl = document.getElementById('settings-cold-fp');
+    const shardsEl = document.getElementById('settings-cold-shards');
+    if (modePill) modePill.textContent = isHardened ? 'Hardened Shards (0 zpub)' : '0 Private Keys';
+    if (descEl) {
+      descEl.textContent = isHardened
+        ? 'Hardened Shards mode: zero zpub chain code and zero private keys exist in Chrome. Cracking one spent key cannot derive any sibling shard.'
+        : 'Extended PubKey mode: zero private keys exist in Chrome. Upgrade to Hardened Shards JSON for complete cryptographic shard isolation.';
+    }
+    if (keyLbl) keyLbl.textContent = isHardened ? 'Active Shard Receive Address (P2WSH)' : 'Account Extended Public Key';
+    if (extEl) extEl.textContent = isHardened ? (account.btcP2wshAddress || '--') : (account.extPub || '--');
+    if (fpEl) fpEl.textContent = `Master Fingerprint: ${account.masterFingerprintHex || 'none'}`;
+    if (shardsEl) {
+      if (isHardened) {
+        const remRecv = Math.max(0, Number(account.shardReceiveCount || 0) - Number(account.btcIndex || 0));
+        const remChg = Math.max(0, Number(account.shardChangeCount || 0) - Number(account.changeIndex || 0));
+        shardsEl.textContent = `Unused shards remaining: ${remRecv} receive / ${remChg} change`;
+      } else {
+        shardsEl.textContent = '';
+      }
+    }
+  }
+
   document.getElementById('asset-btc-addr-short').textContent = `SegWit \u2022 ${shortAddr(account.btcSegwitAddress, 8, 6)}`;
 
   const pqOfflineNow = Boolean(chainSnapshot && chainSnapshot.pqChainOnline === false);
@@ -1269,7 +1339,7 @@ function renderMainState(state) {
   const ovSecExposure = document.getElementById('ov-sec-exposure');
   const ovSecP2mr = document.getElementById('ov-sec-p2mr');
   if (ovSecSigning) {
-    ovSecSigning.textContent = 'Standard Bitcoin signatures';
+    ovSecSigning.textContent = isWatchOnly ? 'Air-Gapped PSBT (0 keys in browser)' : 'Standard Bitcoin signatures';
   }
   if (ovSecExposure) {
     ovSecExposure.classList.remove('warning-text', 'danger-text');
@@ -1566,21 +1636,63 @@ function wireEvents() {
     }
   });
 
-  // Setup: Create vs Import 12 words
-  let setupIsImport = false;
-  document.getElementById('setup-mode-create').addEventListener('click', () => {
-    setupIsImport = false;
-    document.getElementById('setup-mode-create').classList.add('active');
-    document.getElementById('setup-mode-import').classList.remove('active');
-    document.getElementById('setup-create-box').classList.remove('hidden');
-    document.getElementById('setup-import-box').classList.add('hidden');
-  });
-  document.getElementById('setup-mode-import').addEventListener('click', () => {
-    setupIsImport = true;
-    document.getElementById('setup-mode-import').classList.add('active');
-    document.getElementById('setup-mode-create').classList.remove('active');
-    document.getElementById('setup-import-box').classList.remove('hidden');
-    document.getElementById('setup-create-box').classList.add('hidden');
+  // Setup: Create vs Import 12 words vs Watch-Only Cold Vault (zpub)
+  let setupMode = 'create';
+  function applySetupMode(mode) {
+    setupMode = mode;
+    document.getElementById('setup-mode-create').classList.toggle('active', mode === 'create');
+    document.getElementById('setup-mode-import').classList.toggle('active', mode === 'import');
+    document.getElementById('setup-mode-watch').classList.toggle('active', mode === 'watch');
+    document.getElementById('setup-create-box').classList.toggle('hidden', mode !== 'create');
+    document.getElementById('setup-import-box').classList.toggle('hidden', mode !== 'import');
+    document.getElementById('setup-watch-box').classList.toggle('hidden', mode !== 'watch');
+    const isWatch = mode === 'watch';
+    document.getElementById('setup-password-wrap').classList.toggle('hidden', isWatch);
+    document.getElementById('setup-password').required = !isWatch;
+    document.getElementById('setup-password-confirm').required = !isWatch;
+    document.getElementById('setup-submit-btn').textContent = isWatch
+      ? 'Import Watch-Only Cold Vault'
+      : mode === 'import'
+        ? 'Import & Encrypt Wallet'
+        : 'Create & Encrypt Wallet';
+  }
+  document.getElementById('setup-mode-create').addEventListener('click', () => applySetupMode('create'));
+  document.getElementById('setup-mode-import').addEventListener('click', () => applySetupMode('import'));
+  document.getElementById('setup-mode-watch').addEventListener('click', () => applySetupMode('watch'));
+
+  function loadWatchBundleFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const text = new TextDecoder('utf-8').decode(new Uint8Array(reader.result)).trim();
+        document.getElementById('setup-watch-extpub').value = text;
+        if (text.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed.masterFingerprintHex) {
+              document.getElementById('setup-watch-fp').value = String(parsed.masterFingerprintHex);
+            }
+          } catch (_) {}
+        }
+        showBanner(`Loaded ${file.name}. Click Import Watch-Only Cold Vault.`);
+      } catch (err) {
+        showBanner(`Could not read watch file: ${err.message}`, true);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  }
+  const watchFileEl = document.getElementById('setup-watch-file');
+  const watchDropEl = document.getElementById('setup-watch-dropzone');
+  watchFileEl.addEventListener('change', (e) => loadWatchBundleFile(e.target.files && e.target.files[0]));
+  watchDropEl.addEventListener('dragover', (e) => { e.preventDefault(); watchDropEl.classList.add('drag-over'); });
+  watchDropEl.addEventListener('dragleave', () => watchDropEl.classList.remove('drag-over'));
+  watchDropEl.addEventListener('drop', (e) => {
+    e.preventDefault();
+    watchDropEl.classList.remove('drag-over');
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+      loadWatchBundleFile(e.dataTransfer.files[0]);
+    }
   });
 
   document.getElementById('setup-copy-btn').addEventListener('click', async () => {
@@ -1595,15 +1707,28 @@ function wireEvents() {
   document.getElementById('setup-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
+      if (setupMode === 'watch') {
+        const extPub = document.getElementById('setup-watch-extpub').value.trim();
+        const masterFingerprintHex = document.getElementById('setup-watch-fp').value.trim();
+        const preferBunkerChange = Boolean(document.getElementById('setup-watch-bunker-change').checked);
+        await bgCall('LSS_UI_IMPORT_WATCH_VAULT', {
+          extPub,
+          masterFingerprintHex,
+          preferBunkerChange,
+        });
+        showBanner('Watch-Only Cold Vault imported (zero private keys in browser)!');
+        await refreshUI();
+        return;
+      }
       const pw = document.getElementById('setup-password').value;
       const pwConfirm = document.getElementById('setup-password-confirm').value;
       if (pw !== pwConfirm) {
         throw new Error('Passwords do not match');
       }
-      if (!setupIsImport && !document.getElementById('setup-seed-confirm').checked) {
+      if (setupMode === 'create' && !document.getElementById('setup-seed-confirm').checked) {
         throw new Error('Please check the box confirming you saved your 12-word recovery phrase offline.');
       }
-      const mnemonic = setupIsImport
+      const mnemonic = setupMode === 'import'
         ? document.getElementById('setup-import-mnemonic').value
         : pendingCreateMnemonic;
       await bgCall('LSS_UI_CREATE_OR_IMPORT', { mnemonic, password: pw, seedBackedUp: true });
@@ -2209,11 +2334,52 @@ function wireEvents() {
     try {
       const amountSats = getBtcSendSats();
       const toAddress = document.getElementById('btc-send-to').value.trim();
+      const feeRateSatVb = Number(document.getElementById('btc-fee-rate').value);
+      const selectedUtxoIds = selectedCoinControlIds();
+
+      if (cachedAccount?.watchOnly) {
+        const changeSplitCount = Number(document.getElementById('airgap-change-splits')?.value || 1);
+        const built = await bgCall('LSS_UI_BUILD_UNSIGNED_PSBT', {
+          toAddress,
+          amountSats,
+          feeRateSatVb,
+          selectedUtxoIds,
+          changeSplitCount,
+        });
+        lastUnsignedPsbtB64 = built.unsignedPsbtBase64 || '';
+        lastUnsignedPsbtTxid = built.txid || '';
+        const card = document.getElementById('airgap-psbt-card');
+        const box = document.getElementById('airgap-unsigned-box');
+        const sumEl = document.getElementById('airgap-unsigned-summary');
+        const qrEl = document.getElementById('airgap-unsigned-qr');
+        const b64El = document.getElementById('airgap-unsigned-b64');
+        if (card) card.classList.remove('hidden');
+        if (box) box.classList.remove('hidden');
+        if (b64El) b64El.value = lastUnsignedPsbtB64;
+        if (sumEl) {
+          const splitNote = built.usedChangeCount > 1
+            ? ` | Change split: ${built.usedChangeCount} fresh P2WSH shards (${built.changeSats.toLocaleString()} sats total)`
+            : built.changeSats > 0
+              ? ` | Change: ${built.changeSats.toLocaleString()} sats -> ${shortAddr(built.changeAddress, 10, 6)}`
+              : '';
+          sumEl.textContent = `Send ${amountSats.toLocaleString()} sats -> ${shortAddr(toAddress, 10, 6)} | Fee: ${built.feeSats} sats (${built.feeRateSatVb} sat/vB)${splitNote}`;
+        }
+        if (qrEl) {
+          if (lastUnsignedPsbtB64.length <= 1800) {
+            renderQrInto(qrEl, lastUnsignedPsbtB64);
+          } else {
+            qrEl.textContent = 'PSBT exceeds single QR capacity — use Download .psbt File (USB).';
+          }
+        }
+        showBanner('Unsigned BIP-174 PSBT built! Transfer to your offline air-gapped signer.');
+        return;
+      }
+
       const res = await bgCall('LSS_UI_SEND_BTC_L1', {
         toAddress,
         amountSats,
-        feeRateSatVb: Number(document.getElementById('btc-fee-rate').value),
-        selectedUtxoIds: selectedCoinControlIds(),
+        feeRateSatVb,
+        selectedUtxoIds,
       });
       lastBroadcastTxid = res.txid;
       confirmCard.classList.remove('hidden');
@@ -2244,6 +2410,125 @@ function wireEvents() {
       outBox.textContent = `Error: ${err.message}`;
       showBanner(err.message, true);
     }
+  });
+
+  // Air-Gapped Cold Vault PSBT Export / Import / Verify / Broadcast
+  document.getElementById('airgap-download-psbt-btn').addEventListener('click', () => {
+    if (!lastUnsignedPsbtB64) {
+      showBanner('Build an unsigned PSBT first.', true);
+      return;
+    }
+    const bytes = base64ToUint8Array(lastUnsignedPsbtB64);
+    const blob = new Blob([bytes], { type: 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `qt-unsigned-${(lastUnsignedPsbtTxid || 'tx').slice(0, 8)}.psbt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showBanner('Downloaded unsigned .psbt file for USB transfer.');
+  });
+
+  document.getElementById('airgap-copy-psbt-btn').addEventListener('click', async () => {
+    if (!lastUnsignedPsbtB64) return;
+    await navigator.clipboard.writeText(lastUnsignedPsbtB64);
+    showBanner('Unsigned PSBT Base64 copied!');
+  });
+
+  function loadSignedPsbtFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const bytes = new Uint8Array(reader.result);
+        const isBinaryPsbt = bytes.length >= 5 && bytes[0] === 0x70 && bytes[1] === 0x73 && bytes[2] === 0x62 && bytes[3] === 0x74 && bytes[4] === 0xff;
+        const val = isBinaryPsbt ? uint8ArrayToBase64(bytes) : new TextDecoder('utf-8').decode(bytes).trim();
+        document.getElementById('airgap-signed-input').value = val;
+        verifiedSignedPsbt = '';
+        document.getElementById('airgap-broadcast-btn').disabled = true;
+        showBanner(`Loaded ${file.name} (${bytes.length} bytes). Click Verify Signed PSBT.`);
+      } catch (err) {
+        showBanner(`Failed to read PSBT file: ${err.message}`, true);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  }
+  const signedDropEl = document.getElementById('airgap-signed-dropzone');
+  document.getElementById('airgap-signed-file').addEventListener('change', (e) => loadSignedPsbtFile(e.target.files && e.target.files[0]));
+  signedDropEl.addEventListener('dragover', (e) => { e.preventDefault(); signedDropEl.classList.add('drag-over'); });
+  signedDropEl.addEventListener('dragleave', () => signedDropEl.classList.remove('drag-over'));
+  signedDropEl.addEventListener('drop', (e) => {
+    e.preventDefault();
+    signedDropEl.classList.remove('drag-over');
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+      loadSignedPsbtFile(e.dataTransfer.files[0]);
+    }
+  });
+
+  document.getElementById('airgap-verify-signed-btn').addEventListener('click', async () => {
+    const psbt = document.getElementById('airgap-signed-input').value.trim();
+    const pre = document.getElementById('airgap-signed-preview');
+    const bcastBtn = document.getElementById('airgap-broadcast-btn');
+    verifiedSignedPsbt = '';
+    bcastBtn.disabled = true;
+    try {
+      const info = await bgCall('LSS_UI_INSPECT_SIGNED_PSBT', { psbt });
+      verifiedSignedPsbt = psbt;
+      bcastBtn.disabled = false;
+      const outLines = (info.outputs || []).map((o) =>
+        `  - ${o.valueSats.toLocaleString()} sats -> ${o.address} ${o.isChange ? '[VERIFIED CHANGE]' : o.isOwnReceive ? '[OWN RECEIVE]' : '[EXTERNAL]'}`
+      );
+      pre.classList.remove('hidden');
+      pre.textContent =
+        `VERIFIED SIGNED PSBT (ECDSA OK)\n` +
+        `TXID: ${info.txid}\n` +
+        `Size: ${info.vbytes} vB | Fee: ${info.feeSats.toLocaleString()} sats (${info.feeRateSatVb} sat/vB)\n` +
+        `Outputs:\n${outLines.join('\n')}`;
+      showBanner('Signed PSBT cryptographically verified! Ready to broadcast.');
+    } catch (err) {
+      pre.classList.remove('hidden');
+      pre.textContent = `Verification Failed: ${err.message}`;
+      showBanner(err.message, true);
+    }
+  });
+
+  document.getElementById('airgap-broadcast-btn').addEventListener('click', async () => {
+    if (!verifiedSignedPsbt) return;
+    const confirmCard = document.getElementById('btc-send-confirm-card');
+    try {
+      const res = await bgCall('LSS_UI_BROADCAST_SIGNED_PSBT', { psbt: verifiedSignedPsbt });
+      lastBroadcastTxid = res.txid;
+      verifiedSignedPsbt = '';
+      document.getElementById('airgap-broadcast-btn').disabled = true;
+      confirmCard.classList.remove('hidden');
+      document.getElementById('btc-confirm-badge').textContent = res.backend || 'Broadcast';
+      document.getElementById('btc-confirm-summary').textContent =
+        `Air-gapped TX broadcast (Fee: ${res.feeSats || '-'} sats | ${res.vbytes || '-'} vB)`;
+      document.getElementById('btc-confirm-txid').textContent = shortAddr(res.txid, 14, 10);
+      const expEl = document.getElementById('btc-confirm-explorer-link');
+      if (expEl) {
+        if (isSafeExplorerUrl(res.explorerUrl)) {
+          expEl.href = res.explorerUrl;
+          expEl.classList.remove('hidden');
+        } else {
+          expEl.removeAttribute('href');
+          expEl.classList.add('hidden');
+        }
+      }
+      showBanner(`Broadcast air-gapped TX ${shortAddr(res.txid, 10, 6)}!`);
+      await refreshUI();
+    } catch (err) {
+      showBanner(err.message, true);
+    }
+  });
+
+  document.getElementById('settings-cold-copy-btn').addEventListener('click', async () => {
+    const val = cachedAccount?.watchMode === 'HARDENED_SHARDS'
+      ? (cachedAccount?.btcP2wshAddress || '')
+      : (cachedAccount?.extPub || '');
+    if (!val) return;
+    await navigator.clipboard.writeText(val);
+    showBanner(cachedAccount?.watchMode === 'HARDENED_SHARDS' ? 'Active P2WSH shard address copied!' : 'Account extended public key copied!');
   });
 
   document.getElementById('btc-confirm-copy-btn').addEventListener('click', async () => {

@@ -1,9 +1,20 @@
 // Zero-dependency pure-JS Bitcoin SegWit v0 (BIP-141 / BIP-143) & PSBT (BIP-174) transaction builder,
 // RFC 6979 low-S signer, and BIP-360/361 policy guard.
 
-import { bytesToHex, concatBytes, hexToBytes, sha256, utf8ToBytes } from './sha256.js';
-import { ecdsaSignRfc6979 } from './btc_keys.js';
-import { classifyBtcAddress, enforceBip361SendPolicy, segwitDecode } from './bip360_bip361.js';
+import { bytesToHex, concatBytes, hash160, hexToBytes, sha256, utf8ToBytes } from './sha256.js';
+import {
+  base58CheckEncode,
+  ecdsaSignRfc6979,
+  ecdsaVerifyDer,
+  parseBip32Path,
+} from './btc_keys.js';
+import {
+  classifyBtcAddress,
+  enforceBip361SendPolicy,
+  hrpForNetwork,
+  segwitDecode,
+  segwitEncode,
+} from './bip360_bip361.js';
 
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const BASE58_MAP = new Map(BASE58_ALPHABET.split('').map((c, i) => [c, i]));
@@ -272,6 +283,114 @@ function readKvMap(buf, state) {
   return entries;
 }
 
+export function scriptPubKeyToAddress(spkInput, network = 'mainnet') {
+  const spk = spkInput instanceof Uint8Array ? spkInput : hexToBytes(spkInput);
+  const hrp = hrpForNetwork(network);
+  if (spk.length === 0) return 'UNKNOWN_SCRIPT:';
+  if (spk[0] === 0x6a) return 'OP_RETURN';
+  // SegWit v0: 0x00 <20|32> <program>
+  if (spk[0] === 0x00 && ((spk[1] === 0x14 && spk.length === 22) || (spk[1] === 0x20 && spk.length === 34))) {
+    return segwitEncode(hrp, 0, spk.subarray(2));
+  }
+  // SegWit v1..v16: 0x51..0x60 <len 2..40> <program>
+  if (spk[0] >= 0x51 && spk[0] <= 0x60 && spk[1] >= 2 && spk[1] <= 40 && spk.length === spk[1] + 2) {
+    return segwitEncode(hrp, spk[0] - 0x50, spk.subarray(2));
+  }
+  // Legacy P2PKH: OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG
+  if (
+    spk.length === 25 &&
+    spk[0] === 0x76 &&
+    spk[1] === 0xa9 &&
+    spk[2] === 0x14 &&
+    spk[23] === 0x88 &&
+    spk[24] === 0xac
+  ) {
+    const ver = hrp === 'bc' ? 0x00 : 0x6f;
+    return base58CheckEncode(concatBytes([new Uint8Array([ver]), spk.subarray(3, 23)]));
+  }
+  // Legacy P2SH: OP_HASH160 <20> OP_EQUAL
+  if (spk.length === 23 && spk[0] === 0xa9 && spk[1] === 0x14 && spk[22] === 0x87) {
+    const ver = hrp === 'bc' ? 0x05 : 0xc4;
+    return base58CheckEncode(concatBytes([new Uint8Array([ver]), spk.subarray(2, 22)]));
+  }
+  return `UNKNOWN_SCRIPT:${bytesToHex(spk)}`;
+}
+
+function classifySpkType(spk) {
+  if (!spk || spk.length === 0) return 'UNKNOWN';
+  if (spk[0] === 0x6a) return 'OP_RETURN';
+  if (spk.length === 22 && spk[0] === 0x00 && spk[1] === 0x14) return 'P2WPKH';
+  if (spk.length === 34 && spk[0] === 0x00 && spk[1] === 0x20) return 'P2WSH';
+  if (spk.length === 34 && spk[0] === 0x51 && spk[1] === 0x20) return 'P2TR';
+  if (spk.length === 34 && spk[0] === 0x52 && spk[1] === 0x20) return 'P2MR';
+  if (spk.length === 25 && spk[0] === 0x76 && spk[1] === 0xa9 && spk[2] === 0x14) return 'P2PKH';
+  if (spk.length === 23 && spk[0] === 0xa9 && spk[1] === 0x14 && spk[22] === 0x87) return 'P2SH';
+  return 'OTHER';
+}
+
+function decodeOpReturnText(spk) {
+  if (!spk || spk.length < 2 || spk[0] !== 0x6a) return '';
+  let data;
+  if (spk[1] <= 0x4b) {
+    data = spk.subarray(2, 2 + spk[1]);
+  } else if (spk[1] === 0x4c && spk.length >= 3) {
+    data = spk.subarray(3, 3 + spk[2]);
+  } else {
+    return '';
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: false }).decode(data);
+  } catch (_) {
+    return bytesToHex(data);
+  }
+}
+
+function encodeBip32DerivationVal(masterFingerprintHex, pathOrArr) {
+  const fpClean = String(masterFingerprintHex || '').trim().replace(/^0x/i, '').toLowerCase();
+  if (!/^[0-9a-f]{8}$/.test(fpClean)) return null;
+  const pathArr = Array.isArray(pathOrArr)
+    ? pathOrArr.map((x) => Number(x) >>> 0)
+    : (typeof pathOrArr === 'string' && pathOrArr.trim().startsWith('m')
+        ? parseBip32Path(pathOrArr)
+        : null);
+  if (!pathArr || pathArr.length === 0) return null;
+  return concatBytes([hexToBytes(fpClean), ...pathArr.map((idx) => u32le(idx))]);
+}
+
+function decodeBip32DerivationEntry(keyBytes, valBytes) {
+  if (!keyBytes || keyBytes.length !== 34 || !valBytes || valBytes.length < 4 || (valBytes.length - 4) % 4 !== 0) {
+    return null;
+  }
+  const pubHex = bytesToHex(keyBytes.subarray(1));
+  const masterFingerprintHex = bytesToHex(valBytes.subarray(0, 4));
+  const segs = [];
+  for (let off = 4; off < valBytes.length; off += 4) {
+    const idx = readU32le(valBytes, off);
+    const isHard = (idx & 0x80000000) !== 0;
+    const raw = (idx & 0x7fffffff) >>> 0;
+    segs.push(isHard ? `${raw}'` : String(raw));
+  }
+  return {
+    pubCompressedHex: pubHex,
+    masterFingerprintHex,
+    path: segs.length > 0 ? `m/${segs.join('/')}` : 'm',
+  };
+}
+
+export function decodePsbtInput(psbtInput) {
+  if (psbtInput instanceof Uint8Array) return psbtInput;
+  const raw = String(psbtInput || '').trim().replace(/\s+/g, '');
+  if (!raw) throw new Error('Empty PSBT input');
+  if (/^(0x)?70736274ff[0-9a-f]*$/i.test(raw) && raw.replace(/^0x/i, '').length % 2 === 0) {
+    return hexToBytes(raw);
+  }
+  if (/^[0-9a-f]+$/i.test(raw) && raw.length % 2 === 0 && raw.length >= 10) {
+    const maybeHex = hexToBytes(raw);
+    if (maybeHex.length >= 5 && maybeHex[0] === 0x70 && maybeHex[1] === 0x73) return maybeHex;
+  }
+  return base64ToBytes(raw);
+}
+
 export function createSegwitPsbt({ version = 2, inputs, outputs, locktime = 0 }) {
   const unsignedTx = serializeRawTx({ version, inputs, outputs, locktime, includeWitness: false });
   const globalMap = writeKvMap([[new Uint8Array([0x00]), unsignedTx]]);
@@ -291,15 +410,50 @@ export function createSegwitPsbt({ version = 2, inputs, outputs, locktime = 0 })
           : hexToBytes(inp.witnessScriptHex);
       kvs.push([new Uint8Array([0x05]), ws]);
     }
+    if (inp.pubCompressed || inp.pubCompressedHex) {
+      const derivVal = encodeBip32DerivationVal(inp.masterFingerprintHex, inp.bip32PathArray || inp.path);
+      if (derivVal) {
+        const pub33 =
+          inp.pubCompressed instanceof Uint8Array
+            ? inp.pubCompressed
+            : hexToBytes(inp.pubCompressedHex);
+        if (pub33.length === 33) {
+          kvs.push([concatBytes([new Uint8Array([0x06]), pub33]), derivVal]);
+        }
+      }
+    }
     inputMaps.push(writeKvMap(kvs));
   }
 
-  const outputMaps = outputs.map(() => writeKvMap([]));
+  const outputMaps = outputs.map((out) => {
+    const kvs = [];
+    if (out.witnessScript || out.witnessScriptHex) {
+      const ws =
+        out.witnessScript instanceof Uint8Array
+          ? out.witnessScript
+          : hexToBytes(out.witnessScriptHex);
+      kvs.push([new Uint8Array([0x01]), ws]);
+    }
+    if (out.pubCompressed || out.pubCompressedHex) {
+      const derivVal = encodeBip32DerivationVal(out.masterFingerprintHex, out.bip32PathArray || out.path);
+      if (derivVal) {
+        const pub33 =
+          out.pubCompressed instanceof Uint8Array
+            ? out.pubCompressed
+            : hexToBytes(out.pubCompressedHex);
+        if (pub33.length === 33) {
+          kvs.push([concatBytes([new Uint8Array([0x02]), pub33]), derivVal]);
+        }
+      }
+    }
+    return writeKvMap(kvs);
+  });
   return concatBytes([PSBT_MAGIC, globalMap, ...inputMaps, ...outputMaps]);
 }
 
 export function parseSegwitPsbt(psbtInput) {
-  const buf = psbtInput instanceof Uint8Array ? psbtInput : hexToBytes(psbtInput);
+  const buf = decodePsbtInput(psbtInput);
+  if (buf.length < 5) throw new Error('Invalid PSBT length');
   for (let i = 0; i < 5; i++) {
     if (buf[i] !== PSBT_MAGIC[i]) throw new Error('Invalid PSBT magic header');
   }
@@ -374,6 +528,10 @@ export function signSegwitPsbt(psbtInput, keyEntries) {
       sighashType: 0x01,
     });
 
+    if (!matchedKey.privKey && !matchedKey.privKeyHex) {
+      throw new Error(`Watch-only key cannot sign input[${i}] (private key not available)`);
+    }
+
     const privBytes =
       matchedKey.privKey instanceof Uint8Array ? matchedKey.privKey : hexToBytes(matchedKey.privKeyHex);
     const pub33 =
@@ -384,11 +542,17 @@ export function signSegwitPsbt(psbtInput, keyEntries) {
     const sigWithType = concatBytes([derSig, new Uint8Array([0x01])]);
 
     const partialKey = concatBytes([new Uint8Array([0x02]), pub33]);
-    const withoutSamePub = entries.filter(
+    let nextEntries = entries.filter(
       ([k]) => !(k[0] === 0x02 && bytesToHex(k) === bytesToHex(partialKey))
     );
-    withoutSamePub.push([partialKey, sigWithType]);
-    parsed.inputMaps[i] = withoutSamePub;
+    if (spk.length === 34 && spk[0] === 0x00 && spk[1] === 0x20) {
+      const hasWs = nextEntries.some(([k]) => k[0] === 0x05 && k.length === 1);
+      if (!hasWs && scriptCode) {
+        nextEntries.push([new Uint8Array([0x05]), scriptCode]);
+      }
+    }
+    nextEntries.push([partialKey, sigWithType]);
+    parsed.inputMaps[i] = nextEntries;
   }
 
   return serializeParsedPsbt(parsed);
@@ -468,11 +632,289 @@ export function finalizeSegwitPsbt(psbtInput) {
   };
 }
 
-function bytesToBase64(bytes) {
+function readWitnessStackFromFinalized(encodedWitness) {
+  let off = 0;
+  const count = readVarInt(encodedWitness, off);
+  off += count.size;
+  const items = [];
+  for (let i = 0; i < count.value; i++) {
+    const len = readVarInt(encodedWitness, off);
+    off += len.size;
+    items.push(encodedWitness.subarray(off, off + len.value));
+    off += len.value;
+  }
+  return items;
+}
+
+export function inspectSegwitPsbt(psbtInput, { network = 'mainnet', knownKeys = [] } = {}) {
+  const parsed = parseSegwitPsbt(psbtInput);
+  const keyList = keyEntries(knownKeys);
+  const bySpkHex = new Map();
+  for (const k of keyList) {
+    if (k.p2wpkhScriptPubKeyHex) bySpkHex.set(k.p2wpkhScriptPubKeyHex.toLowerCase(), { key: k, scriptType: 'P2WPKH' });
+    if (k.p2wshScriptPubKeyHex) bySpkHex.set(k.p2wshScriptPubKeyHex.toLowerCase(), { key: k, scriptType: 'P2WSH' });
+  }
+
+  let totalInputSats = 0;
+  let signedCount = 0;
+  const inputs = [];
+  for (let i = 0; i < parsed.tx.inputs.length; i++) {
+    const inp = parsed.tx.inputs[i];
+    const entries = parsed.inputMaps[i];
+    const wUtxo = entries.find(([k]) => k[0] === 0x01 && k.length === 1);
+    if (!wUtxo) throw new Error(`PSBT input[${i}] missing PSBT_IN_WITNESS_UTXO`);
+    const valueSats = readU64le(wUtxo[1], 0);
+    const spkLen = readVarInt(wUtxo[1], 8);
+    const spk = wUtxo[1].subarray(8 + spkLen.size, 8 + spkLen.size + spkLen.value);
+    const spkHex = bytesToHex(spk).toLowerCase();
+    const match = bySpkHex.get(spkHex) || null;
+    const hasPartialSig = entries.some(([k]) => k[0] === 0x02 && k.length === 34);
+    const hasFinalWitness = entries.some(([k]) => k[0] === 0x08 && k.length === 1);
+    const signed = hasPartialSig || hasFinalWitness;
+    if (signed) signedCount += 1;
+    totalInputSats += valueSats;
+
+    const bip32Derivations = entries
+      .filter(([k]) => k[0] === 0x06 && k.length === 34)
+      .map(([k, v]) => decodeBip32DerivationEntry(k, v))
+      .filter(Boolean);
+
+    inputs.push({
+      index: i,
+      txid: inp.txidHex,
+      vout: inp.vout,
+      valueSats,
+      address: scriptPubKeyToAddress(spk, network),
+      scriptType: classifySpkType(spk),
+      scriptPubKeyHex: spkHex,
+      hasPartialSig,
+      hasFinalWitness,
+      signed,
+      belongsToWallet: Boolean(match),
+      matchedPath: match ? match.key.path : null,
+      bip32Derivations,
+    });
+  }
+
+  let totalOutputSats = 0;
+  const outputs = [];
+  for (let i = 0; i < parsed.tx.outputs.length; i++) {
+    const out = parsed.tx.outputs[i];
+    const spk = out.scriptPubKey;
+    const spkHex = bytesToHex(spk).toLowerCase();
+    const scriptType = classifySpkType(spk);
+    const address = scriptPubKeyToAddress(spk, network);
+    const match = bySpkHex.get(spkHex) || null;
+    totalOutputSats += Number(out.valueSats || 0);
+    outputs.push({
+      index: i,
+      valueSats: Number(out.valueSats || 0),
+      address,
+      scriptType,
+      scriptPubKeyHex: spkHex,
+      opReturnText: scriptType === 'OP_RETURN' ? decodeOpReturnText(spk) : '',
+      belongsToWallet: Boolean(match),
+      isChange: Boolean(match && match.key.change === 1),
+      isOwnReceive: Boolean(match && match.key.change === 0),
+      matchedPath: match ? match.key.path : null,
+    });
+  }
+
+  if (totalInputSats <= 0) throw new Error('PSBT has zero total input value');
+  const feeSats = totalInputSats - totalOutputSats;
+  if (feeSats < 0) throw new Error(`Invalid PSBT: outputs (${totalOutputSats}) exceed inputs (${totalInputSats})`);
+  const estimatedVbytes = estimateSegwitTxVbytes(inputs.length, outputs.length);
+  const feeRateSatVb = Number((feeSats / Math.max(1, estimatedVbytes)).toFixed(2));
+
+  return {
+    txid: computeTxidHex(parsed.tx),
+    version: parsed.tx.version,
+    locktime: parsed.tx.locktime,
+    inputs,
+    outputs,
+    totalInputSats,
+    totalOutputSats,
+    feeSats,
+    estimatedVbytes,
+    feeRateSatVb,
+    signedCount,
+    allSigned: signedCount === inputs.length && inputs.length > 0,
+  };
+}
+
+export function finalizeAndVerifySignedPsbt(signedPsbtInput, { network = 'mainnet' } = {}) {
+  const parsed = parseSegwitPsbt(signedPsbtInput);
+  const summary = inspectSegwitPsbt(signedPsbtInput, { network });
+  const signedInputs = [];
+  let hasUnfinalized = false;
+
+  for (let i = 0; i < parsed.tx.inputs.length; i++) {
+    const entries = parsed.inputMaps[i];
+    const wUtxo = entries.find(([k]) => k[0] === 0x01 && k.length === 1);
+    if (!wUtxo) throw new Error(`PSBT input[${i}] missing PSBT_IN_WITNESS_UTXO`);
+    const valueSats = readU64le(wUtxo[1], 0);
+    const spkLen = readVarInt(wUtxo[1], 8);
+    const spk = wUtxo[1].subarray(8 + spkLen.size, 8 + spkLen.size + spkLen.value);
+
+    const partialSigEntry = entries.find(([k]) => k[0] === 0x02 && k.length === 34);
+    const finalWitEntry = entries.find(([k]) => k[0] === 0x08 && k.length === 1);
+
+    let sigWithType;
+    let pub33;
+    let scriptCode;
+    let witnessStack;
+
+    if (finalWitEntry) {
+      witnessStack = readWitnessStackFromFinalized(finalWitEntry[1]);
+      if (witnessStack.length !== 2) {
+        throw new Error(`ERR_INVALID_PSBT_SIGNATURE: Unsupported witness stack depth ${witnessStack.length} at input[${i}]`);
+      }
+      sigWithType = witnessStack[0];
+      if (spk.length === 22 && spk[0] === 0x00 && spk[1] === 0x14) {
+        pub33 = witnessStack[1];
+        const pkh = hash160(pub33);
+        if (bytesToHex(pkh) !== bytesToHex(spk.subarray(2, 22))) {
+          throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] pubkey hash160 mismatch`);
+        }
+        scriptCode = p2pkhScriptCodeFromHash160(spk.subarray(2, 22));
+      } else if (spk.length === 34 && spk[0] === 0x00 && spk[1] === 0x20) {
+        scriptCode = witnessStack[1];
+        const wsh = sha256(scriptCode);
+        if (bytesToHex(wsh) !== bytesToHex(spk.subarray(2, 34))) {
+          throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] P2WSH witnessScript SHA256 mismatch`);
+        }
+        if (scriptCode.length !== 35 || scriptCode[0] !== 33 || scriptCode[34] !== 0xac) {
+          throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] unsupported P2WSH script shape`);
+        }
+        pub33 = scriptCode.subarray(1, 34);
+      } else {
+        throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] unsupported scriptPubKey`);
+      }
+    } else if (partialSigEntry) {
+      hasUnfinalized = true;
+      pub33 = partialSigEntry[0].subarray(1);
+      sigWithType = partialSigEntry[1];
+      if (spk.length === 22 && spk[0] === 0x00 && spk[1] === 0x14) {
+        const pkh = hash160(pub33);
+        if (bytesToHex(pkh) !== bytesToHex(spk.subarray(2, 22))) {
+          throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] pubkey hash160 mismatch`);
+        }
+        scriptCode = p2pkhScriptCodeFromHash160(spk.subarray(2, 22));
+        witnessStack = [sigWithType, pub33];
+      } else if (spk.length === 34 && spk[0] === 0x00 && spk[1] === 0x20) {
+        const wsEntry = entries.find(([k]) => k[0] === 0x05 && k.length === 1);
+        if (!wsEntry) throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] P2WSH missing witnessScript`);
+        scriptCode = wsEntry[1];
+        const wsh = sha256(scriptCode);
+        if (bytesToHex(wsh) !== bytesToHex(spk.subarray(2, 34))) {
+          throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] P2WSH witnessScript SHA256 mismatch`);
+        }
+        if (scriptCode.length !== 35 || scriptCode[0] !== 33 || scriptCode[34] !== 0xac) {
+          throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] unsupported P2WSH script shape`);
+        }
+        if (bytesToHex(pub33) !== bytesToHex(scriptCode.subarray(1, 34))) {
+          throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] partial signature pubkey != witnessScript pubkey`);
+        }
+        witnessStack = [sigWithType, scriptCode];
+      } else {
+        throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] unsupported scriptPubKey`);
+      }
+    } else {
+      throw new Error(`ERR_INVALID_PSBT_SIGNATURE: PSBT input[${i}] is not signed`);
+    }
+
+    if (!sigWithType || sigWithType.length < 9) {
+      throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] signature too short`);
+    }
+    const sighashType = sigWithType[sigWithType.length - 1];
+    if (sighashType !== 0x01) {
+      throw new Error(`ERR_INVALID_PSBT_SIGNATURE: input[${i}] requires SIGHASH_ALL (0x01), got 0x${sighashType.toString(16)}`);
+    }
+    const derSig = sigWithType.subarray(0, sigWithType.length - 1);
+    const sighash = computeSegwitV0Sighash({
+      version: parsed.tx.version,
+      inputs: parsed.tx.inputs,
+      outputs: parsed.tx.outputs,
+      locktime: parsed.tx.locktime,
+      inputIndex: i,
+      scriptCode,
+      valueSats,
+      sighashType: 0x01,
+    });
+    if (!ecdsaVerifyDer(pub33, sighash, derSig)) {
+      throw new Error(`ERR_INVALID_PSBT_SIGNATURE: ECDSA signature verification failed for input[${i}]`);
+    }
+
+    signedInputs.push({
+      ...parsed.tx.inputs[i],
+      witness: witnessStack,
+    });
+  }
+
+  let finalized;
+  if (hasUnfinalized) {
+    finalized = finalizeSegwitPsbt(signedPsbtInput);
+  } else {
+    const rawTxBytes = serializeRawTx({
+      version: parsed.tx.version,
+      inputs: signedInputs,
+      outputs: parsed.tx.outputs,
+      locktime: parsed.tx.locktime,
+      includeWitness: true,
+    });
+    const baseBytes = serializeRawTx({
+      version: parsed.tx.version,
+      inputs: signedInputs,
+      outputs: parsed.tx.outputs,
+      locktime: parsed.tx.locktime,
+      includeWitness: false,
+    });
+    const weight = baseBytes.length * 3 + rawTxBytes.length;
+    const vbytes = Math.ceil(weight / 4);
+    const psbtBytes = decodePsbtInput(signedPsbtInput);
+    finalized = {
+      rawTxHex: bytesToHex(rawTxBytes),
+      txid: computeTxidHex({
+        version: parsed.tx.version,
+        inputs: signedInputs,
+        outputs: parsed.tx.outputs,
+        locktime: parsed.tx.locktime,
+      }),
+      vbytes,
+      weight,
+      psbtHex: bytesToHex(psbtBytes),
+      psbtBase64: bytesToBase64(psbtBytes),
+    };
+  }
+
+  return {
+    ...finalized,
+    totalInputSats: summary.totalInputSats,
+    totalOutputSats: summary.totalOutputSats,
+    feeSats: summary.feeSats,
+    feeRateSatVb: Number((summary.feeSats / Math.max(1, finalized.vbytes)).toFixed(2)),
+    inputs: summary.inputs,
+    outputs: summary.outputs,
+  };
+}
+
+export function bytesToBase64(bytes) {
   let bin = '';
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   if (typeof globalThis.btoa === 'function') return globalThis.btoa(bin);
   return Buffer.from(bytes).toString('base64');
+}
+
+export function base64ToBytes(b64Str) {
+  const clean = String(b64Str || '').trim().replace(/\s+/g, '');
+  if (!clean) return new Uint8Array(0);
+  if (typeof globalThis.atob === 'function') {
+    const bin = globalThis.atob(clean);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  return new Uint8Array(Buffer.from(clean, 'base64'));
 }
 
 export function estimateSegwitTxVbytes(numInputs, numOutputs, extraVbytes = 0) {
@@ -497,20 +939,27 @@ export function buildOpReturnScript(memoTextOrBytes) {
   return concatBytes([new Uint8Array([0x6a, 0x4c, payload.length]), payload]);
 }
 
-export function buildAndSignBtcTransaction({
+export const MIN_SHARD_CHANGE_SATS = 100_000;
+
+export function buildUnsignedBtcPsbt({
   utxos,
   toAddress,
   amountSats,
   feeRateSatVb = 2,
   changeAddress,
+  changeKey = null,
+  changeKeys = null,
+  changeSplitCount = 1,
+  preferBunkerChange = true,
   keys,
   selectedUtxoIds = null,
   network = 'bip360-simnet',
   bip361Phase = 'PHASE_A',
   bip360MainnetActive = false,
   opReturnMemo = '',
+  masterFingerprintHex = '',
 }) {
-  // Step 1: BIP-361 & BIP-360 mainnet safety guard BEFORE touching keys or building PSBT
+  // Step 1: BIP-361 & BIP-360 mainnet safety guard BEFORE building PSBT
   const policy = enforceBip361SendPolicy(toAddress, {
     phase: bip361Phase,
     network,
@@ -604,13 +1053,72 @@ export function buildAndSignBtcTransaction({
       scriptPubKey: opReturnScript,
     });
   }
+
+  const changeAddresses = [];
+  let usedChangeCount = 0;
+  const requestedSplits = Math.max(1, Math.min(5, Math.floor(Number(changeSplitCount || 1))));
+  const useP2wshChange = Boolean(
+    preferBunkerChange !== false ||
+      (changeKey && changeAddress === changeKey.p2wshAddress) ||
+      (changeAddress && keyMapByAddr.get(changeAddress)?.p2wshAddress === changeAddress)
+  );
+
   if (changeSats > 546) {
-    if (!changeAddress) throw new Error('Fresh changeAddress required');
-    outputs.push({
-      address: changeAddress,
-      valueSats: changeSats,
-      scriptPubKey: addressToScriptPubKey(changeAddress),
-    });
+    let appliedSplit = false;
+    if (requestedSplits >= 2 && Array.isArray(changeKeys) && changeKeys.length >= 2) {
+      const maxAffordableSplits = Math.min(
+        requestedSplits,
+        changeKeys.length,
+        Math.floor(changeSats / MIN_SHARD_CHANGE_SATS)
+      );
+      if (maxAffordableSplits >= 2) {
+        const estMultiOut = estimateSegwitTxVbytes(chosen.length, 1 + maxAffordableSplits, opReturnExtraVbytes);
+        const feeMultiOut = Math.ceil(estMultiOut * feeRate);
+        const totalMultiChange = totalIn - targetSats - feeMultiOut;
+        const perShard = Math.floor(totalMultiChange / maxAffordableSplits);
+        if (perShard >= MIN_SHARD_CHANGE_SATS) {
+          const remainder = totalMultiChange - perShard * maxAffordableSplits;
+          feeSats = feeMultiOut;
+          changeSats = totalMultiChange;
+          for (let s = 0; s < maxAffordableSplits; s++) {
+            const ck = changeKeys[s];
+            const cAddr = useP2wshChange && ck.p2wshAddress ? ck.p2wshAddress : ck.p2wpkhAddress;
+            const val = s === 0 ? perShard + remainder : perShard;
+            outputs.push({
+              address: cAddr,
+              valueSats: val,
+              scriptPubKey: addressToScriptPubKey(cAddr),
+              witnessScript: useP2wshChange && ck.p2wshAddress ? ck.p2wshWitnessScript : undefined,
+              pubCompressed: ck.pubCompressed,
+              masterFingerprintHex: masterFingerprintHex || ck.masterFingerprintHex || '',
+              path: ck.path,
+              bip32PathArray: ck.bip32PathArray,
+            });
+            changeAddresses.push(cAddr);
+          }
+          usedChangeCount = maxAffordableSplits;
+          appliedSplit = true;
+        }
+      }
+    }
+
+    if (!appliedSplit) {
+      if (!changeAddress) throw new Error('Fresh changeAddress required');
+      const resolvedChangeKey = changeKey || keyMapByAddr.get(changeAddress) || null;
+      const isChangeP2wsh = Boolean(resolvedChangeKey && changeAddress === resolvedChangeKey.p2wshAddress);
+      outputs.push({
+        address: changeAddress,
+        valueSats: changeSats,
+        scriptPubKey: addressToScriptPubKey(changeAddress),
+        witnessScript: isChangeP2wsh ? resolvedChangeKey.p2wshWitnessScript : undefined,
+        pubCompressed: resolvedChangeKey ? resolvedChangeKey.pubCompressed : undefined,
+        masterFingerprintHex: masterFingerprintHex || (resolvedChangeKey ? resolvedChangeKey.masterFingerprintHex : ''),
+        path: resolvedChangeKey ? resolvedChangeKey.path : undefined,
+        bip32PathArray: resolvedChangeKey ? resolvedChangeKey.bip32PathArray : undefined,
+      });
+      changeAddresses.push(changeAddress);
+      usedChangeCount = 1;
+    }
   }
 
   const psbtInputs = chosen.map((u) => {
@@ -623,28 +1131,63 @@ export function buildAndSignBtcTransaction({
       address: u.address,
       scriptPubKeyHex: isP2wsh ? key.p2wshScriptPubKeyHex : key.p2wpkhScriptPubKeyHex,
       witnessScript: isP2wsh ? key.p2wshWitnessScript : undefined,
+      pubCompressed: key.pubCompressed,
+      masterFingerprintHex: masterFingerprintHex || key.masterFingerprintHex || '',
+      path: key.path,
+      bip32PathArray: key.bip32PathArray,
       sequence: 0xfffffffd,
     };
   });
 
-  const unsignedPsbt = createSegwitPsbt({ version: 2, inputs: psbtInputs, outputs, locktime: 0 });
-  const signedPsbt = signSegwitPsbt(unsignedPsbt, keyList);
+  const unsignedPsbtBytes = createSegwitPsbt({ version: 2, inputs: psbtInputs, outputs, locktime: 0 });
+  const estimatedVbytes = estimateSegwitTxVbytes(chosen.length, outputs.length, opReturnExtraVbytes);
+  const txid = computeTxidHex({ version: 2, inputs: psbtInputs, outputs, locktime: 0 });
+
+  return {
+    unsignedPsbtBytes,
+    unsignedPsbtHex: bytesToHex(unsignedPsbtBytes),
+    unsignedPsbtBase64: bytesToBase64(unsignedPsbtBytes),
+    txid,
+    estimatedVbytes,
+    toAddress,
+    destClassification: policy.classification.type,
+    amountSats: targetSats,
+    changeAddress: changeAddresses.length > 0 ? changeAddresses[0] : null,
+    changeAddresses,
+    usedChangeCount,
+    changeSats,
+    feeSats,
+    feeRateSatVb: Number((feeSats / Math.max(1, estimatedVbytes)).toFixed(2)),
+    totalInputSats: totalIn,
+    inputs: chosen.map((u) => ({ utxoId: u.utxoId, txid: u.txid, vout: u.vout, valueSats: u.valueSats, address: u.address })),
+    outputs: outputs.map((o) => ({ address: o.address, valueSats: o.valueSats })),
+  };
+}
+
+export function buildAndSignBtcTransaction(opts) {
+  const unsigned = buildUnsignedBtcPsbt(opts);
+  const keyList = Array.isArray(keyEntries(opts.keys)) ? keyEntries(opts.keys) : [];
+  const signedPsbt = signSegwitPsbt(unsigned.unsignedPsbtBytes, keyList);
   const finalized = finalizeSegwitPsbt(signedPsbt);
 
   return {
     ...finalized,
-    unsignedPsbtHex: bytesToHex(unsignedPsbt),
+    unsignedPsbtHex: unsigned.unsignedPsbtHex,
+    unsignedPsbtBase64: unsigned.unsignedPsbtBase64,
     signedPsbtHex: bytesToHex(signedPsbt),
-    toAddress,
-    destClassification: policy.classification.type,
-    amountSats: targetSats,
-    changeAddress: changeSats > 546 ? changeAddress : null,
-    changeSats,
-    feeSats,
-    feeRateSatVb: Number((feeSats / finalized.vbytes).toFixed(2)),
-    totalInputSats: totalIn,
-    inputs: chosen.map((u) => ({ utxoId: u.utxoId, txid: u.txid, vout: u.vout, valueSats: u.valueSats, address: u.address })),
-    outputs: outputs.map((o) => ({ address: o.address, valueSats: o.valueSats })),
+    signedPsbtBase64: bytesToBase64(signedPsbt),
+    toAddress: unsigned.toAddress,
+    destClassification: unsigned.destClassification,
+    amountSats: unsigned.amountSats,
+    changeAddress: unsigned.changeAddress,
+    changeAddresses: unsigned.changeAddresses,
+    usedChangeCount: unsigned.usedChangeCount,
+    changeSats: unsigned.changeSats,
+    feeSats: unsigned.feeSats,
+    feeRateSatVb: Number((unsigned.feeSats / finalized.vbytes).toFixed(2)),
+    totalInputSats: unsigned.totalInputSats,
+    inputs: unsigned.inputs,
+    outputs: unsigned.outputs,
   };
 }
 
