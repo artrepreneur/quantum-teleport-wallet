@@ -11,8 +11,8 @@
 
 Bitcoin-first, self-custodial Chrome MV3 Side Panel wallet supporting **BIP-84 Native SegWit (`bc1q` / `tb1q`)**, a built-in **Offline Cold Vault with Hardened 256-bit `P2WSH` Shards** (zero `zpub` chain code in Chrome, dust-safe multi-output change splitting ≥ 100,000 sats, single-file zero-network offline HTML BIP-174 signer), live on-chain **Quantum UTXO Exposure Audits**, optional **WebAuthn PRF Passkey biometric unlock (`v0.2.7`)**, optional native BTC L1 swaps (NEAR Intents 1Click + THORChain fallback) & Coinbase Onramp, optional **Bitcoin & Lightning AI Credits (`/ai/`)**, and deterministic **NIST FIPS 205 (`SLH-DSA-SHA2-128s`)** post-quantum identities (`pq1...`).
 
-* **Live on Chrome Web Store:** `v0.2.4`
-* **Current Source Version:** `v0.2.7` (pending Chrome Web Store review)
+* **Live on Chrome Web Store:** `v0.2.7`
+* **Pending Chrome Web Store Review:** `v0.2.8` (Hardened 256-bit `P2WSH` Shards, dust-safe change splitting, offline Cold Vault PSBT signer, Bitcoin-first AI UI)
 
 ---
 
@@ -29,7 +29,7 @@ Bitcoin-first, self-custodial Chrome MV3 Side Panel wallet supporting **BIP-84 N
 
 ## Reproducible Release & Bundle Verification
 
-Build and verify the **`v0.2.7`** bundle and the offline signer locally with Node.js (`>= 18`) and `zip`, or install **`v0.2.4`** directly from the Chrome Web Store:
+Build and verify the **`v0.2.8`** bundle and the offline signer locally with Node.js (`>= 18`) and `zip`, or install **`v0.2.7`** directly from the Chrome Web Store:
 
 ```bash
 # Chrome MV3 production extension bundle
@@ -46,7 +46,7 @@ Compare every digest against [`SHA256SUMS.txt`](./SHA256SUMS.txt) and the publis
 
 1. Run `node scripts/package-extension.mjs --production --out dist`.
 2. Open `chrome://extensions` in Chrome or Brave and toggle **Developer mode** on.
-3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.7-production/`.
+3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.8-production/`.
 
 ## Long-Term Vision (Phase 2 — Pre-Launch R&D)
 
