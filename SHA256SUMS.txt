@@ -1,4 +1,4 @@
-195b05be294e27a14f7e153f399bf5c017fce139c3f23ecd602366a8f61e9f64  quantum-teleport-wallet-v0.2.9-production.zip
+5b6d4274298792c505b38b516017055ad990033d6912ba1293b2b024a2190c55  quantum-teleport-wallet-v0.2.9-production.zip
 3ab1a0cf6d69226be0103ce4691b0cf1cf2b7229b118cde0b66679dbeb5893b5  quantum-teleport-wallet-v0.2.9-production/icons/icon128.png
 b0b2f33884d6f3cac7f7b49e3a92cabb1aca17ef0782c63aae7989712560a370  quantum-teleport-wallet-v0.2.9-production/icons/icon16.png
 e5d2d73dd5c3f0b453deb38ac873f25c91be5a3107e5afa1c6dcc3e5329ce2e6  quantum-teleport-wallet-v0.2.9-production/icons/icon32.png
@@ -19,9 +19,9 @@ a320c7f99cffc781f0fe3b54d761ba1f6917a2fe234f14e3d3c46eae7d81a725  quantum-telepo
 077f0742dd93cb9c8b3acc46d55022394872f814dc1977691252bf71754a459e  quantum-teleport-wallet-v0.2.9-production/src/crypto/swap_router.js
 ae2df2b468be0ef74a6ab076a5eafc4c55ff78e45282ff6fe15330eae743c887  quantum-teleport-wallet-v0.2.9-production/src/crypto/vault.js
 88fdbaaa231d526014b95fa89e26d78952716ed5ae6b4811bf3f2f0a4e0243ec  quantum-teleport-wallet-v0.2.9-production/src/inpage_provider.js
-a18cfd160c940aaf087055dd486f129e2a9967cb73041ae51564b6ee5313db28  quantum-teleport-wallet-v0.2.9-production/src/popup.css
-1f25d4e5e1e59dfd59d0ad689479db6d0ab01dcb27dd24b82e24f23aeae15945  quantum-teleport-wallet-v0.2.9-production/src/popup.html
-ef21d6b79359988027b302b0029986ad2e95cff71e627013f8e0b9a348a0764e  quantum-teleport-wallet-v0.2.9-production/src/popup.js
+a106cbe5e468e367605169a2f752f3393944844eca687582db6f84b1ae7b7996  quantum-teleport-wallet-v0.2.9-production/src/popup.css
+6c5c7ae80322739676e9c91ed8a84f7548a67751ba33f2353e2d5af68e33c18e  quantum-teleport-wallet-v0.2.9-production/src/popup.html
+0a84d7e98b1685469a7d9467a1b946fd1f809ca22e4bc7d98e842e654c2e0a4b  quantum-teleport-wallet-v0.2.9-production/src/popup.js
 0e1769a0feb8c5c87f16bcfc0a2050135d9e9f9e4d5fe46194f19183a2969b9b  quantum-teleport-wallet-v0.2.9-production/src/vendor/qrcode.min.js
 02ac47e50ef48f60251478a6335d269b54f7d51603d3a30007a326462954b754  quantum-teleport-wallet-v0.2.9-production/src/wallet_controller.js
 d042bc2d88c9f994d01eff14a6965f98e02e0a58e6b2c783c0aaf3ec09952d80  downloads/quantum-teleport-airgap-signer.html

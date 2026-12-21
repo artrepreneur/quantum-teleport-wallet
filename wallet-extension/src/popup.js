@@ -298,6 +298,8 @@ function renderReceiveView() {
   for (const btn of document.querySelectorAll('#receive-mode-tabs .tab-mini-btn')) {
     btn.classList.toggle('active', btn.dataset.recvType === activeReceiveType);
   }
+  const titleEl = document.getElementById('receive-card-title');
+  if (titleEl) titleEl.textContent = cachedAccount.watchOnly ? 'Receive to Cold Vault' : 'Receive to Hot Wallet';
   const pill = document.getElementById('receive-net-pill');
   const sub = document.getElementById('receive-subtitle');
   const warn = document.getElementById('receive-p2mr-warn');
@@ -391,7 +393,12 @@ function renderBuyView() {
     pill.className = net === 'mainnet' ? 'pill pill-ok' : 'pill pill-warn';
   }
   if (warn) warn.classList.toggle('hidden', net === 'mainnet');
-  if (addrEl) addrEl.textContent = cachedAccount.btcSegwitAddress || '--';
+  if (addrEl) {
+    const buyAddr = cachedAccount.watchOnly && cachedAccount.btcP2wshAddress
+      ? cachedAccount.btcP2wshAddress
+      : cachedAccount.btcSegwitAddress;
+    addrEl.textContent = buyAddr || '--';
+  }
 }
 
 let cachedActiveAiInvoice = null;
@@ -1746,6 +1753,7 @@ function wireEvents() {
           preferBunkerChange,
         });
         showBanner('Watch-Only Cold Vault imported (zero private keys in browser)!');
+        switchTab('assets');
         await refreshUI();
         return;
       }
@@ -1762,6 +1770,7 @@ function wireEvents() {
         : pendingCreateMnemonic;
       await bgCall('LSS_UI_CREATE_OR_IMPORT', { mnemonic, password: pw, seedBackedUp: true });
       showBanner('Self-custodial wallet created & encrypted!');
+      switchTab('assets');
       await refreshUI();
     } catch (err) {
       showBanner(err.message, true);
@@ -1779,6 +1788,7 @@ function wireEvents() {
       const prfKeyHex = await assertPasskeyPrf(cachedPasskeyMeta);
       await bgCall('LSS_UI_PASSKEY_UNLOCK', { prfKeyHex });
       showBanner('Unlocked with Passkey!');
+      switchTab('assets');
       await refreshUI();
     } catch (err) {
       showBanner(err.message || 'Passkey unlock failed', true);
@@ -1795,6 +1805,7 @@ function wireEvents() {
     try {
       await bgCall('LSS_UI_UNLOCK', { password: document.getElementById('unlock-password').value });
       document.getElementById('unlock-password').value = '';
+      switchTab('assets');
       await refreshUI();
     } catch (err) {
       showBanner(err.message, true);
@@ -1853,7 +1864,7 @@ function wireEvents() {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   }
   document.getElementById('home-receive-btn').addEventListener('click', () => {
-    activeReceiveType = 'btc';
+    activeReceiveType = cachedAccount?.watchOnly ? 'bunker' : 'btc';
     switchTab('receive');
   });
   document.getElementById('home-buy-btn').addEventListener('click', () => {
@@ -2155,7 +2166,7 @@ function wireEvents() {
   });
   document.getElementById('backup-reminder-btn').addEventListener('click', () => switchTab('settings'));
   document.getElementById('asset-row-btc').addEventListener('click', () => {
-    activeReceiveType = 'btc';
+    activeReceiveType = cachedAccount?.watchOnly ? 'bunker' : 'btc';
     switchTab('receive');
   });
   document.getElementById('asset-row-pqbtc').addEventListener('click', () => {
@@ -2220,7 +2231,7 @@ function wireEvents() {
     const val = document.getElementById('receive-addr-val').textContent.trim();
     if (!val || val === '--') return;
     await navigator.clipboard.writeText(val);
-    showBanner('Hot wallet address copied!');
+    showBanner(cachedAccount?.watchOnly ? 'Cold Vault address copied!' : 'Wallet address copied!');
   });
   document.getElementById('receive-fresh-btn').addEventListener('click', async () => {
     try {

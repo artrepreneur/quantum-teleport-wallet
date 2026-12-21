@@ -963,6 +963,11 @@ textarea {
   color: var(--q-text-secondary);
   line-height: 1.45;
 }
+.callout-mini a {
+  color: var(--q-accent-text);
+  text-decoration: underline;
+  font-weight: var(--q-weight-bold);
+}
 .callout-warn {
   background: rgba(255, 195, 106, 0.06);
   border: 1px solid var(--q-warning);
