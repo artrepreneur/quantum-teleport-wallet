@@ -114,7 +114,8 @@ html, body {
   width: 100%;
   min-width: 320px;
   height: 100%;
-  min-height: 560px;
+  min-height: 0;
+  overflow: hidden;
   background: var(--q-canvas);
   color: var(--q-text);
   font-family: var(--q-font-body);
@@ -152,7 +153,8 @@ body.dev-mode .dev-only { display: revert !important; }
   flex-direction: column;
   width: 100%;
   height: 100vh;
-  min-height: 560px;
+  height: 100dvh;
+  min-height: 0;
   overflow: hidden;
   background: var(--q-canvas);
 }
@@ -176,7 +178,9 @@ body.dev-mode .dev-only { display: revert !important; }
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+  cursor: pointer;
 }
+.w-brand:hover .w-title { color: var(--q-accent-text); }
 
 .w-brand-text {
   display: flex;
@@ -387,7 +391,8 @@ body.dev-mode #hdr-dev-toggle .dev-dot { background: var(--q-accent); }
 
 /* VIEWS & SCROLL AREAS */
 .view {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -396,10 +401,12 @@ body.dev-mode #hdr-dev-toggle .dev-dot { background: var(--q-accent); }
 }
 .auth-view { overflow-y: auto; }
 .auth-container { width: 100%; display: flex; flex-direction: column; gap: var(--q-s3); margin: 0 auto; }
-#view-main { padding: 0; gap: 0; }
+#view-main { padding: 0; gap: 0; min-height: 0; }
 
 .tab-pages {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
   padding: var(--q-s4);
@@ -1109,6 +1116,8 @@ body.dev-mode .tech-panel, .tech-panel.open { display: block; }
   }
 
   .w-nav {
+    grid-column: 1;
+    grid-row: 1;
     order: -1;
     display: flex;
     flex-direction: column;
@@ -1117,6 +1126,7 @@ body.dev-mode .tech-panel, .tech-panel.open { display: block; }
     padding: 20px 14px;
     border-top: 0;
     border-right: 1px solid var(--q-border);
+    overflow-y: auto;
   }
 
   .nav-desktop-only { display: flex; }
@@ -1141,6 +1151,8 @@ body.dev-mode .tech-panel, .tech-panel.open { display: block; }
   }
 
   .tab-pages {
+    grid-column: 2;
+    grid-row: 1;
     padding: 24px 32px;
     align-items: center;
   }

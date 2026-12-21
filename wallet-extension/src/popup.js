@@ -182,6 +182,8 @@ function switchTab(tabName) {
   for (const p of document.querySelectorAll('.tab-page')) {
     p.classList.toggle('active', p.id === `page-${tabName}`);
   }
+  const scroller = document.querySelector('#view-main .tab-pages');
+  if (scroller) scroller.scrollTop = 0;
   if (tabName === 'receive') {
     renderReceiveView();
   }
@@ -1535,6 +1537,15 @@ function clearL1SwapQuote(unavailableMsg = '') {
   }
 }
 
+function setBridgeMode(mode) {
+  for (const b of document.querySelectorAll('#bridge-mode-tabs .tab-mini-btn')) {
+    b.classList.toggle('active', b.dataset.bridgeMode === mode);
+  }
+  document.getElementById('bridge-panel-wrap').classList.toggle('hidden', mode !== 'wrap');
+  document.getElementById('bridge-panel-swap').classList.toggle('hidden', mode !== 'swap');
+  document.getElementById('bridge-panel-unwrap').classList.toggle('hidden', mode !== 'unwrap');
+}
+
 function setSwapRail(rail) {
   activeSwapRail = rail === 'l1' ? 'l1' : 'pq';
   for (const btn of document.querySelectorAll('#swap-rail-tabs .tab-mini-btn')) {
@@ -1612,6 +1623,24 @@ function wireEvents() {
 
   document.getElementById('hdr-expand-btn').addEventListener('click', openFullScreenPopout);
   document.getElementById('hdr-settings-btn').addEventListener('click', () => switchTab('settings'));
+  const hdrHome = document.getElementById('hdr-home-btn');
+  if (hdrHome) {
+    const goHome = () => {
+      const mainView = document.getElementById('view-main');
+      if (mainView && !mainView.classList.contains('hidden')) switchTab('assets');
+    };
+    hdrHome.addEventListener('click', goHome);
+    hdrHome.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        goHome();
+      }
+    });
+  }
+  for (const backId of ['send-back-btn', 'bridge-back-btn', 'shield-back-btn', 'activity-back-btn']) {
+    const backEl = document.getElementById(backId);
+    if (backEl) backEl.addEventListener('click', () => switchTab('assets'));
+  }
   const ovShieldBtn = document.getElementById('ov-open-shield-btn');
   if (ovShieldBtn) ovShieldBtn.addEventListener('click', () => switchTab('bip360'));
 
@@ -2554,15 +2583,6 @@ function wireEvents() {
       showBanner(err.message, true);
     }
   });
-
-function setBridgeMode(mode) {
-  for (const b of document.querySelectorAll('#bridge-mode-tabs .tab-mini-btn')) {
-    b.classList.toggle('active', b.dataset.bridgeMode === mode);
-  }
-  document.getElementById('bridge-panel-wrap').classList.toggle('hidden', mode !== 'wrap');
-  document.getElementById('bridge-panel-swap').classList.toggle('hidden', mode !== 'swap');
-  document.getElementById('bridge-panel-unwrap').classList.toggle('hidden', mode !== 'unwrap');
-}
 
   // Bridge Mode Tabs (Wrap / Swap / Unwrap)
   for (const bbtn of document.querySelectorAll('#bridge-mode-tabs .tab-mini-btn')) {

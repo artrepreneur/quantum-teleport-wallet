@@ -9,13 +9,13 @@
 <body>
   <div class="wallet-shell">
     <header class="w-header">
-      <div class="w-brand">
+      <div class="w-brand" id="hdr-home-btn" role="button" tabindex="0" title="Back to Assets">
         <div class="w-logo" aria-hidden="true">QT</div>
         <div class="w-brand-text">
           <div class="w-title">Quantum Teleport<span class="q-accent-dot">.</span></div>
           <div class="w-net-row">
             <span class="w-net-dot" aria-hidden="true"></span>
-            <span class="w-net-label" id="hdr-net-pill">bip360-simnet</span>
+            <span class="w-net-label" id="hdr-net-pill">Mainnet</span>
           </div>
         </div>
       </div>
@@ -676,6 +676,7 @@
         <div class="tab-page" id="page-btc-send">
           <div class="card">
             <div class="card-title-row">
+              <button type="button" class="btn-copy" id="send-back-btn">&larr; Assets</button>
               <span>Send Assets</span>
               <span class="pill pill-net" id="btc-send-cls-pill">Bitcoin Ready</span>
             </div>
@@ -847,6 +848,7 @@
         <div class="tab-page" id="page-bridge">
           <div class="card">
             <div class="card-title-row">
+              <button type="button" class="btn-copy" id="bridge-back-btn">&larr; Assets</button>
               <span>Quantum Bridge</span>
               <span class="pill pill-net" id="bridge-oracle-pill">BTC: $95,000</span>
             </div>
@@ -1037,6 +1039,7 @@
         <div class="tab-page" id="page-bip360">
           <div class="card">
             <div class="card-title-row">
+              <button type="button" class="btn-copy" id="shield-back-btn">&larr; Assets</button>
               <span>Quantum Shield Status</span>
               <span class="pill pill-warn" id="bip360-lock-badge">Unavailable on this network</span>
             </div>
@@ -1057,11 +1060,11 @@
             <div class="row-2" style="margin-top:8px;">
               <label class="field-label">Bitcoin Network
                 <select id="set-network">
-                  <option value="bip360-simnet">Local Simnet (BIP-360 Lab &middot; bcrt1z)</option>
-                  <option value="testnet4">Bitcoin Testnet4 (Live Esplora &middot; tb1q)</option>
                   <option value="mainnet">Bitcoin Mainnet (Live SegWit &middot; bc1q)</option>
-                  <option value="regtest">Bitcoin Regtest (Local Core &middot; bcrt1z)</option>
+                  <option value="testnet4">Bitcoin Testnet4 (Live Esplora &middot; tb1q)</option>
                   <option value="testnet">Bitcoin Testnet3 / Signet (tb1q)</option>
+                  <option value="regtest">Bitcoin Regtest (Local Core &middot; bcrt1z)</option>
+                  <option value="bip360-simnet">Local Simnet (BIP-360 Lab &middot; bcrt1z)</option>
                 </select>
               </label>
               <label class="field-label dev-only">BIP 361 Policy Phase
@@ -1144,6 +1147,7 @@
         <div class="tab-page" id="page-activity">
           <div class="card">
             <div class="card-title-row">
+              <button type="button" class="btn-copy" id="activity-back-btn">&larr; Assets</button>
               <span>Recent Activity</span>
               <span class="muted" id="activity-height">Live</span>
             </div>
@@ -1164,11 +1168,11 @@
             <div class="stack-form">
               <label class="field-label">Active Bitcoin Network
                 <select id="settings-network-select">
-                  <option value="bip360-simnet">Local Simnet (BIP-360 Lab &middot; bcrt1z)</option>
-                  <option value="testnet4">Bitcoin Testnet4 (Live Esplora &middot; tb1q)</option>
                   <option value="mainnet">Bitcoin Mainnet (Live SegWit &middot; bc1q)</option>
-                  <option value="regtest">Bitcoin Regtest (Local Core &middot; bcrt1z)</option>
+                  <option value="testnet4">Bitcoin Testnet4 (Live Esplora &middot; tb1q)</option>
                   <option value="testnet">Bitcoin Testnet3 / Signet (tb1q)</option>
+                  <option value="regtest">Bitcoin Regtest (Local Core &middot; bcrt1z)</option>
+                  <option value="bip360-simnet">Local Simnet (BIP-360 Lab &middot; bcrt1z)</option>
                 </select>
               </label>
 
@@ -1222,6 +1226,8 @@
           </div>
 
           <div class="card" id="settings-passkey-card">
+            <div class="card-title-row">
+              <span>Passkey Unlock (Touch ID / Hello)</span>
               <span class="pill pill-net" id="settings-passkey-pill">Not Set</span>
             </div>
             <p class="muted" id="settings-passkey-desc" style="margin:0 0 8px;">
@@ -1289,13 +1295,13 @@
               <form id="btc-backend-form" class="stack-form" style="margin-top:8px;">
                 <label class="field-label">Bitcoin Backend Mode
                   <select id="set-btc-backend">
-                    <option value="SIMNET_LOCAL">Local Verifying Simnet (Default)</option>
-                    <option value="ESPLORA_HTTP">Live Esplora / Mempool.space</option>
+                    <option value="ESPLORA_HTTP">Live Esplora / Mempool.space (Default)</option>
+                    <option value="SIMNET_LOCAL">Local Verifying Simnet (Dev)</option>
                     <option value="BITCOIN_CORE_RPC">Bitcoin Core / P2MR Regtest RPC</option>
                   </select>
                 </label>
                 <label class="field-label">Esplora / Core RPC URL
-                  <input type="url" id="set-btc-backend-url" value="https://mempool.space/testnet4/api" />
+                  <input type="url" id="set-btc-backend-url" value="https://mempool.space/api" />
                 </label>
                 <button type="submit" class="btn btn-secondary btn-sm">Save BTC Backend</button>
               </form>
@@ -1325,9 +1331,11 @@
       <nav class="w-nav" aria-label="Wallet navigation">
         <button type="button" class="w-nav-btn active" data-tab="assets">Assets</button>
         <button type="button" class="w-nav-btn nav-desktop-only" data-tab="receive">Receive</button>
+        <button type="button" class="w-nav-btn nav-desktop-only" data-tab="buy">Buy</button>
         <button type="button" class="w-nav-btn" data-tab="btc-send">Send</button>
         <button type="button" class="w-nav-btn" data-tab="bridge">Bridge</button>
         <button type="button" class="w-nav-btn" data-tab="bip360">Shield</button>
+        <button type="button" class="w-nav-btn nav-desktop-only" data-tab="ai">AI Credits</button>
         <button type="button" class="w-nav-btn" data-tab="activity">Activity</button>
         <button type="button" class="w-nav-btn nav-desktop-only" data-tab="settings">Settings</button>
       </nav>

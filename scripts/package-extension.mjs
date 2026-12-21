@@ -124,6 +124,62 @@ function validateManifestAndSources() {
         if (/\son[a-z]+\s*=/i.test(content)) {
           throw new Error(`Inline on*= handler violates MV3 CSP in ${rel}`);
         }
+        // Strict HTML tag balance, duplicate ID & DOM binding guard
+        const voidTags = new Set([
+          'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta',
+          'param', 'source', 'track', 'wbr', 'path', 'rect', 'circle', 'line', 'polyline', 'polygon',
+        ]);
+        const stack = [];
+        const mainDirectChildren = [];
+        const tagRe = /<!--[\s\S]*?-->|<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g;
+        let tm;
+        while ((tm = tagRe.exec(content))) {
+          const fullTag = tm[0];
+          if (fullTag.startsWith('<!--')) continue;
+          const tName = tm[1].toLowerCase();
+          if (voidTags.has(tName) || fullTag.endsWith('/>')) continue;
+          const ln = content.slice(0, tm.index).split('\n').length;
+          if (fullTag.startsWith('</')) {
+            const top = stack.pop();
+            if (!top || top.tag !== tName) {
+              throw new Error(
+                `Unbalanced HTML tag in ${rel} at line ${ln}: got </${tName}>, expected </${top ? top.tag : 'NONE'}> (opened at line ${top ? top.ln : '?'})`
+              );
+            }
+          } else {
+            const idMatch = tm[2].match(/\bid="([^"]+)"/);
+            const clsMatch = tm[2].match(/\bclass="([^"]+)"/);
+            const parent = stack[stack.length - 1];
+            if (parent && parent.id === 'view-main') {
+              mainDirectChildren.push(`${tName}.${clsMatch ? clsMatch[1] : ''}`);
+            }
+            stack.push({ tag: tName, ln, id: idMatch ? idMatch[1] : '' });
+          }
+        }
+        if (stack.length > 0) {
+          const unclosed = stack.map((s) => `<${s.tag}@L${s.ln}>`).join(', ');
+          throw new Error(`Unclosed HTML tags in ${rel}: ${unclosed}`);
+        }
+        const seenIds = new Set();
+        for (const im of content.matchAll(/\bid="([^"]+)"/g)) {
+          if (seenIds.has(im[1])) {
+            throw new Error(`Duplicate HTML id="${im[1]}" in ${rel}`);
+          }
+          seenIds.add(im[1]);
+        }
+        if (rel === 'src/popup.html') {
+          if (mainDirectChildren.length !== 2 || mainDirectChildren[0] !== 'div.tab-pages' || mainDirectChildren[1] !== 'nav.w-nav') {
+            throw new Error(
+              `#view-main direct children must be [div.tab-pages, nav.w-nav], got [${mainDirectChildren.join(', ')}]`
+            );
+          }
+          const popupJs = fs.readFileSync(path.join(EXT_DIR, 'src', 'popup.js'), 'utf8');
+          for (const gm of popupJs.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)) {
+            if (!seenIds.has(gm[1])) {
+              throw new Error(`popup.js references missing DOM id="${gm[1]}" in src/popup.html`);
+            }
+          }
+        }
       }
       if (rel.endsWith('.js')) {
         if (/\beval\s*\(|new\s+Function\s*\(/i.test(content)) {

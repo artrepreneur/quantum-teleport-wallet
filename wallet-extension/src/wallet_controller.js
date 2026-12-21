@@ -145,7 +145,21 @@ export function createWalletController({
       res || {}
     );
     const netLow = String(merged.network || '').toLowerCase();
-    if (netLow === 'mainnet' || netLow === 'bitcoin' || netLow === 'bc') {
+    // Auto-migrate legacy local simnet defaults on production Chrome Web Store builds
+    // so upgrading users are never trapped on an unreachable local simnet.
+    if (!isLocalRpc && netLow === 'bip360-simnet' && merged.btcBackendMode === 'SIMNET_LOCAL') {
+      merged.network = 'mainnet';
+      merged.btcBackendMode = 'ESPLORA_HTTP';
+      if (!merged.esploraUrl || /testnet4/i.test(String(merged.esploraUrl))) {
+        merged.esploraUrl = 'https://mempool.space/api';
+      }
+      if (/^https?:\/\/(127\.0\.0\.1|localhost)/i.test(String(merged.rpcUrl || ''))) {
+        merged.rpcUrl = resolvedRpc;
+      }
+      await storage.setLocal(STORAGE_KEY_SETTINGS, merged);
+    }
+    const finalNetLow = String(merged.network || '').toLowerCase();
+    if (finalNetLow === 'mainnet' || finalNetLow === 'bitcoin' || finalNetLow === 'bc') {
       merged.bip360MainnetActive = false;
     }
     return merged;
