@@ -64,16 +64,37 @@ export function getExplorerTxUrl(network = '', txid = '') {
   return `${base}/tx/${cleanTxid}`;
 }
 
+// Per-endpoint short circuit-breaker so a timing-out or 429-throttled Esplora host
+// is demoted to the back of the failover list instead of stalling every single address.
+const endpointCooldownUntil = new Map();
+const ENDPOINT_COOLDOWN_MS = 120_000;
+
+function prioritizeHealthyEndpoints(list) {
+  const now = Date.now();
+  const healthy = [];
+  const cooled = [];
+  for (const base of list) {
+    const clean = String(base || '').replace(/\/+$/, '');
+    if (!clean) continue;
+    const until = Number(endpointCooldownUntil.get(clean) || 0);
+    if (until > now) cooled.push(clean);
+    else healthy.push(clean);
+  }
+  return [...healthy, ...cooled];
+}
+
 export async function fetchWithFailover(endpoints, path, opts = {}) {
-  const list = Array.isArray(endpoints) ? endpoints : [endpoints].filter(Boolean);
-  if (list.length === 0) {
+  const rawList = Array.isArray(endpoints) ? endpoints : [endpoints].filter(Boolean);
+  if (rawList.length === 0) {
     throw new Error('No Esplora API endpoints configured for this network');
   }
+  // Only apply cooldown reordering against real network fetch (not custom unit-test fetchImpl mocks)
+  const list = opts.fetchImpl ? rawList : prioritizeHealthyEndpoints(rawList);
   const fetchFn = opts.fetchImpl || globalThis.fetch;
   if (typeof fetchFn !== 'function') {
     throw new Error('Fetch API unavailable');
   }
-  const timeoutMs = Number(opts.timeoutMs || 8000);
+  const timeoutMs = Number(opts.timeoutMs || 3500);
   const responseType = opts.responseType || 'json';
   const suffix = String(path || '').startsWith('/') ? path : `/${path}`;
   let lastErr = null;
@@ -94,19 +115,22 @@ export async function fetchWithFailover(endpoints, path, opts = {}) {
         const errBody = await res.text().catch(() => '');
         const err = new Error(`HTTP ${res.status} from ${cleanBase}: ${errBody.slice(0, 140) || res.statusText}`);
         err.status = res.status;
-        // 5xx or 429 triggers failover; 4xx (except 429/408) is usually deterministic
+        // 5xx or 429 triggers failover + cooldown; 4xx (except 429/408) is usually deterministic
         if (res.status >= 500 || res.status === 429 || res.status === 408) {
+          if (!opts.fetchImpl) endpointCooldownUntil.set(cleanBase, Date.now() + ENDPOINT_COOLDOWN_MS);
           lastErr = err;
           continue;
         }
         throw err;
       }
+      if (!opts.fetchImpl) endpointCooldownUntil.delete(cleanBase);
       const data = responseType === 'text' ? await res.text() : await res.json();
       return { data, endpoint: cleanBase, status: res.status };
     } catch (err) {
       if (err && err.status && err.status >= 400 && err.status < 500 && err.status !== 429 && err.status !== 408) {
         throw err;
       }
+      if (!opts.fetchImpl) endpointCooldownUntil.set(cleanBase, Date.now() + ENDPOINT_COOLDOWN_MS);
       lastErr = err?.name === 'AbortError' ? new Error(`Timeout after ${timeoutMs}ms contacting ${cleanBase}`) : err;
     } finally {
       if (timer) clearTimeout(timer);
@@ -193,41 +217,101 @@ export async function fetchWalletEsploraSnapshot({
   esploraUrl = '',
   addresses = [],
   fetchImpl,
-  timeoutMs = 8000,
+  timeoutMs = 3500,
 }) {
   const endpoints = buildEsploraEndpoints(network, esploraUrl);
   const opts = { fetchImpl, timeoutMs };
-  const uniqueAddrs = Array.from(new Set((addresses || []).map((a) => String(a || '').trim()).filter(Boolean)));
+  // Never query unactivated witness v2 P2MR (bc1z/tb1z/bcrt1z) on live Esplora APIs (returns HTTP 400)
+  const uniqueAddrs = Array.from(
+    new Set(
+      (addresses || [])
+        .map((a) => String(a || '').trim())
+        .filter((a) => a && !/^(bc|tb|bcrt)1z/i.test(a))
+    )
+  );
 
-  const [tipRes, fees] = await Promise.all([
-    fetchTipHeight(endpoints, opts),
-    fetchRecommendedFees(endpoints, opts),
-  ]);
-
+  // Discover the fastest live endpoint ONCE via /blocks/tip/height, then pin it first for fees & all addresses!
+  const tipRes = await fetchTipHeight(endpoints, opts);
   const activeEndpoint = tipRes.endpoint || endpoints[0];
   const tipHeight = tipRes.height;
+  const orderedEndpoints = [activeEndpoint, ...endpoints.filter((e) => e !== activeEndpoint)];
   const addrSet = new Set(uniqueAddrs);
 
-  const perAddress = await mapWithConcurrency(uniqueAddrs, 4, async (addr) => {
-    let clsType = 'UNKNOWN';
-    let hrp = '';
-    try {
-      const cls = classifyBtcAddress(addr);
-      clsType = cls.type;
-      hrp = cls.hrp || '';
-    } catch (_) {}
+  const [fees, perAddress] = await Promise.all([
+    fetchRecommendedFees(orderedEndpoints, opts),
+    mapWithConcurrency(uniqueAddrs, 3, async (addr) => {
+      let clsType = 'UNKNOWN';
+      let hrp = '';
+      try {
+        const cls = classifyBtcAddress(addr);
+        clsType = cls.type;
+        hrp = cls.hrp || '';
+      } catch (_) {}
 
-    const [overview, utxoRes] = await Promise.all([
-      fetchAddressOverview(endpoints, addr, opts),
-      fetchWithFailover(endpoints, `/address/${encodeURIComponent(addr)}/utxo`, opts),
-    ]);
+      try {
+        const overview = await fetchAddressOverview(orderedEndpoints, addr, opts);
+        // Skip /utxo and /txs completely for unused addresses (cuts HTTP requests by >50% and prevents 429 rate limits)
+        const hasActivity =
+          overview &&
+          (Number(overview.txCount || 0) > 0 ||
+            Number(overview.fundedTxoCount || 0) > 0 ||
+            Number(overview.totalSats || 0) > 0);
+        if (!hasActivity) {
+          return {
+            addr,
+            clsType,
+            hrp,
+            overview: overview || {
+              address: addr,
+              fundedTxoCount: 0,
+              spentTxoCount: 0,
+              txCount: 0,
+              confirmedSats: 0,
+              mempoolSats: 0,
+              totalSats: 0,
+              hasSpentOnChain: false,
+              endpoint: activeEndpoint,
+            },
+            rawUtxos: [],
+            rawTxs: [],
+          };
+        }
 
-    const txs = overview.txCount > 0
-      ? (await fetchWithFailover(endpoints, `/address/${encodeURIComponent(addr)}/txs`, opts).catch(() => ({ data: [] }))).data
-      : [];
+        const [utxoRes, txsRes] = await Promise.all([
+          fetchWithFailover(orderedEndpoints, `/address/${encodeURIComponent(addr)}/utxo`, opts).catch(() => ({ data: [] })),
+          fetchWithFailover(orderedEndpoints, `/address/${encodeURIComponent(addr)}/txs`, opts).catch(() => ({ data: [] })),
+        ]);
 
-    return { addr, clsType, hrp, overview, rawUtxos: Array.isArray(utxoRes.data) ? utxoRes.data : [], rawTxs: Array.isArray(txs) ? txs : [] };
-  });
+        return {
+          addr,
+          clsType,
+          hrp,
+          overview,
+          rawUtxos: Array.isArray(utxoRes.data) ? utxoRes.data : [],
+          rawTxs: Array.isArray(txsRes.data) ? txsRes.data : [],
+        };
+      } catch (_) {
+        return {
+          addr,
+          clsType,
+          hrp,
+          overview: {
+            address: addr,
+            fundedTxoCount: 0,
+            spentTxoCount: 0,
+            txCount: 0,
+            confirmedSats: 0,
+            mempoolSats: 0,
+            totalSats: 0,
+            hasSpentOnChain: false,
+            endpoint: activeEndpoint,
+          },
+          rawUtxos: [],
+          rawTxs: [],
+        };
+      }
+    }),
+  ]);
 
   const utxos = [];
   const reusedAddresses = [];

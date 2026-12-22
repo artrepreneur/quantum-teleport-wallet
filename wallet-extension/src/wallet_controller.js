@@ -400,22 +400,49 @@ export function createWalletController({
     return Array.isArray(map[network]) ? map[network] : [];
   }
 
-  function getWalletBtcAddressSet(wallet) {
+  let cachedChainSnapshot = null;
+  let cachedChainSnapshotKey = '';
+  let cachedChainSnapshotAt = 0;
+  let inFlightChainSync = null;
+  let inFlightChainSyncKey = '';
+
+  function snapshotCacheKey(settings, wallet) {
+    if (!wallet) return '';
+    return `${settings?.network || ''}:${settings?.btcBackendMode || ''}:${wallet.btcP2wpkhAddress || ''}:${wallet.btcP2wshAddress || ''}:${wallet.btcIndex || 0}:${wallet.changeIndex || 0}`;
+  }
+
+  function invalidateSnapshotCache() {
+    cachedChainSnapshot = null;
+    cachedChainSnapshotKey = '';
+    cachedChainSnapshotAt = 0;
+  }
+
+  function getWalletBtcAddressSet(wallet, opts = {}) {
     const addrs = new Set();
     if (!wallet) return addrs;
+    const activeOnly = Boolean(opts.activeOnly);
+    const excludeP2mr = Boolean(opts.excludeP2mr);
     addrs.add(wallet.btcP2wpkhAddress);
     if (wallet.btcP2wshAddress) addrs.add(wallet.btcP2wshAddress);
     if (wallet.btcChangeAddress) addrs.add(wallet.btcChangeAddress);
     if (wallet.btcChangeP2wshAddress) addrs.add(wallet.btcChangeP2wshAddress);
-    if (wallet.p2mrAddress) addrs.add(wallet.p2mrAddress);
-    const maxBunkerP2wshIdx = Math.max(5, Number(wallet.btcIndex || 0) + 2);
-    const maxChgP2wshIdx = Math.max(3, Number(wallet.changeIndex || 0) + 2);
+    if (!excludeP2mr && wallet.p2mrAddress) addrs.add(wallet.p2mrAddress);
+
+    const curRecv = Number(wallet.btcIndex || 0);
+    const curChg = Number(wallet.changeIndex || 0);
+    const maxRecvWpkhIdx = activeOnly ? curRecv + 2 : Number.POSITIVE_INFINITY;
+    const maxChgWpkhIdx = activeOnly ? curChg + 1 : Number.POSITIVE_INFINITY;
+    const maxBunkerP2wshIdx = activeOnly ? curRecv + 2 : Math.max(5, curRecv + 2);
+    const maxChgP2wshIdx = activeOnly ? curChg + 1 : Math.max(3, curChg + 2);
+
     for (const k of wallet.btcHdKeys || []) {
-      addrs.add(k.p2wpkhAddress);
-      if (k.change === 0 && Number(k.index || 0) <= maxBunkerP2wshIdx && k.p2wshAddress) {
-        addrs.add(k.p2wshAddress);
-      } else if (k.change === 1 && Number(k.index || 0) <= maxChgP2wshIdx && k.p2wshAddress) {
-        addrs.add(k.p2wshAddress);
+      const idx = Number(k.index || 0);
+      if (k.change === 0) {
+        if (idx <= maxRecvWpkhIdx && k.p2wpkhAddress) addrs.add(k.p2wpkhAddress);
+        if (idx <= maxBunkerP2wshIdx && k.p2wshAddress) addrs.add(k.p2wshAddress);
+      } else if (k.change === 1) {
+        if (idx <= maxChgWpkhIdx && k.p2wpkhAddress) addrs.add(k.p2wpkhAddress);
+        if (idx <= maxChgP2wshIdx && k.p2wshAddress) addrs.add(k.p2wshAddress);
       }
     }
     return addrs;
@@ -513,27 +540,41 @@ export function createWalletController({
     }
   }
 
-  async function fetchChainSnapshot(settings, wallet) {
+  async function fetchChainSnapshot(settings, wallet, opts = {}) {
     if (!wallet) return { online: false };
     const base = String(settings.rpcUrl || '').replace(/\/$/, '');
     const signableSet = getSignableBtcAddressSet(wallet);
     const useDirectEsplora =
       settings.btcBackendMode === 'ESPLORA_HTTP' ||
       (isLiveBitcoinNetwork(settings.network) && settings.btcBackendMode !== 'BITCOIN_CORE_RPC');
+    const activeOnly = opts.deepScan === true ? false : Boolean(opts.activeOnly);
 
     if (useDirectEsplora) {
       try {
-        const [esploraSnap, spotRates, pqOverlay, localTxs] = await Promise.all([
+        const scanAddrs = Array.from(
+          getWalletBtcAddressSet(wallet, { activeOnly, excludeP2mr: !settings.bip360MainnetActive })
+        );
+        const workPromise = Promise.all([
           fetchWalletEsploraSnapshot({
             network: settings.network,
             esploraUrl: settings.esploraUrl,
-            addresses: Array.from(getWalletBtcAddressSet(wallet)),
+            addresses: scanAddrs,
             fetchImpl: activeFetch,
           }),
           fetchSpotBtcUsd({ fetchImpl: activeFetch }),
           fetchOptionalPqOverlay(base, wallet),
           getLocalTxRecords(settings.network),
         ]);
+        const timeoutMs = Number(opts.overallTimeoutMs || 12000);
+        let timer = null;
+        const [esploraSnap, spotRates, pqOverlay, localTxs] = await Promise.race([
+          workPromise,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Bitcoin network sync timed out — click Refresh to retry')), timeoutMs);
+          }),
+        ]).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
 
         const l1Audited = auditUtxoList(esploraSnap.utxos || [], signableSet, esploraSnap.reusedAddresses || []);
         const pqAudited = pqOverlay ? auditUtxoList(pqOverlay.btcUtxos || [], signableSet) : [];
@@ -858,7 +899,28 @@ export function createWalletController({
         );
         const passkeyBlob = hasVault && !isWatchOnly ? await storage.getLocal(STORAGE_KEY_PASSKEY_VAULT) : null;
         const passkeyMeta = publicPasskeyMeta(passkeyBlob);
-        const chainSnapshot = wallet ? await fetchChainSnapshot(settings, wallet) : null;
+        let chainSnapshot = null;
+        if (wallet) {
+          const cacheKey = snapshotCacheKey(settings, wallet);
+          if (msg.skipSync === true) {
+            if (cachedChainSnapshot && cachedChainSnapshotKey === cacheKey) {
+              chainSnapshot = cachedChainSnapshot;
+            } else {
+              chainSnapshot = {
+                online: false,
+                syncing: true,
+                btcL1Online: false,
+                pqChainOnline: false,
+                btcL1Status: { mode: settings.btcBackendMode, network: settings.network, recentTxs: [] },
+              };
+            }
+          } else {
+            chainSnapshot = await fetchChainSnapshot(settings, wallet, { deepScan: true });
+            cachedChainSnapshot = chainSnapshot;
+            cachedChainSnapshotKey = cacheKey;
+            cachedChainSnapshotAt = Number(nowFn());
+          }
+        }
         let aiKeyCount = 0;
         if (wallet && !isWatchOnly) {
           try {
@@ -879,6 +941,59 @@ export function createWalletController({
           account: publicAccountView(wallet, settings),
           settings,
           chainSnapshot,
+        };
+      }
+
+      case 'LSS_UI_SYNC_CHAIN': {
+        if (!wallet) {
+          return { unlocked: false, chainSnapshot: null, settings };
+        }
+        const cacheKey = snapshotCacheKey(settings, wallet);
+        const ageMs = Number(nowFn()) - cachedChainSnapshotAt;
+        const force = Boolean(msg.force);
+        const deepScan = Boolean(msg.deepScan);
+        if (!force && !deepScan && cachedChainSnapshot && cachedChainSnapshotKey === cacheKey && ageMs < 15000) {
+          return {
+            unlocked: true,
+            account: publicAccountView(wallet, settings),
+            settings,
+            chainSnapshot: cachedChainSnapshot,
+          };
+        }
+        if (inFlightChainSync && inFlightChainSyncKey === cacheKey && !deepScan) {
+          const snap = await inFlightChainSync;
+          const latestWallet = (await ensureSessionLoaded()) || wallet;
+          const latestSettings = await getSettings();
+          return {
+            unlocked: true,
+            account: publicAccountView(latestWallet, latestSettings),
+            settings: latestSettings,
+            chainSnapshot: snap,
+          };
+        }
+        const p = fetchChainSnapshot(settings, wallet, { activeOnly: !deepScan, deepScan })
+          .then((snap) => {
+            cachedChainSnapshot = snap;
+            cachedChainSnapshotKey = cacheKey;
+            cachedChainSnapshotAt = Number(nowFn());
+            return snap;
+          })
+          .finally(() => {
+            if (inFlightChainSync === p) {
+              inFlightChainSync = null;
+              inFlightChainSyncKey = '';
+            }
+          });
+        inFlightChainSync = p;
+        inFlightChainSyncKey = cacheKey;
+        const snap = await p;
+        const latestWallet = (await ensureSessionLoaded()) || wallet;
+        const latestSettings = await getSettings();
+        return {
+          unlocked: true,
+          account: publicAccountView(latestWallet, latestSettings),
+          settings: latestSettings,
+          chainSnapshot: snap,
         };
       }
 
@@ -935,6 +1050,7 @@ export function createWalletController({
             });
             await storage.setLocal(STORAGE_KEY_VAULT, watchBlob);
             await storage.setLocal(STORAGE_KEY_PASSKEY_VAULT, null);
+            invalidateSnapshotCache();
             await setSessionWallet(derived);
             await notifyChange();
             return { account: publicAccountView(derived, settings), settings };
@@ -1006,6 +1122,7 @@ export function createWalletController({
         const vaultBlob = await encryptVault({ mnemonic, btcIndex: 0, changeIndex: 0 }, msg.password);
         await storage.setLocal(STORAGE_KEY_VAULT, vaultBlob);
         await storage.setLocal(STORAGE_KEY_PASSKEY_VAULT, null);
+        invalidateSnapshotCache();
         await setSessionWallet(derived);
         await notifyChange();
         return { account: publicAccountView(derived, settings), mnemonic, settings };
@@ -1110,6 +1227,7 @@ export function createWalletController({
       }
 
       case 'LSS_UI_LOCK': {
+        invalidateSnapshotCache();
         await setSessionWallet(null);
         await notifyChange();
         return { locked: true };
@@ -1216,6 +1334,9 @@ export function createWalletController({
 
       case 'LSS_UI_SET_SETTINGS': {
         if (wallet) await touchActivity();
+        if (msg.network || msg.btcBackendMode || msg.esploraUrl || msg.rpcUrl) {
+          invalidateSnapshotCache();
+        }
         const targetNetwork = String(msg.network || settings.network || '').toLowerCase();
         const isMainnetTarget = targetNetwork === 'mainnet' || targetNetwork === 'bitcoin' || targetNetwork === 'bc';
         if (msg.bip360MainnetActive === true && isMainnetTarget) {

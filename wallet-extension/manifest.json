@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Quantum Teleport Wallet",
   "short_name": "QPort Wallet",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "description": "Self-custodial Bitcoin wallet with Watch-Only Hardened P2WSH Cold Vault, UTXO exposure audits, and NIST FIPS 205 identities.",
   "icons": {
     "16": "icons/icon16.png",

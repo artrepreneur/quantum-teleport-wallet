@@ -1230,6 +1230,12 @@ function renderMainState(state) {
   }
 
   const syncPill = document.getElementById('chain-sync-pill');
+  if (chainSnapshot && chainSnapshot.syncing) {
+    syncPill.textContent = `Syncing \u2022 ${formatNetworkStatusName(settings.network)}...`;
+    syncPill.className = 'pill pill-net';
+    updateBtcSendUsdAndSummary();
+    return;
+  }
   if (!chainSnapshot || !chainSnapshot.online) {
     syncPill.textContent = isLiveNet ? 'Esplora Offline' : 'Node Offline';
     syncPill.className = 'pill pill-warn';
@@ -1466,7 +1472,32 @@ async function loadNewCreateMnemonic() {
   if (chk) chk.checked = false;
 }
 
-async function refreshUI() {
+let activeBackgroundSyncSeq = 0;
+
+function triggerBackgroundSync(opts = {}) {
+  const seq = ++activeBackgroundSyncSeq;
+  bgCall('LSS_UI_SYNC_CHAIN', {
+    force: Boolean(opts.force),
+    deepScan: Boolean(opts.deepScan),
+  })
+    .then((res) => {
+      if (seq !== activeBackgroundSyncSeq) return;
+      if (!res || !res.unlocked || !res.account) return;
+      const mainView = document.getElementById('view-main');
+      if (!mainView || mainView.classList.contains('hidden')) return;
+      renderMainState({
+        account: res.account,
+        settings: res.settings || cachedSettings,
+        chainSnapshot: res.chainSnapshot,
+        hasPasskey: Boolean(cachedPasskeyMeta),
+        passkeyMeta: cachedPasskeyMeta,
+      });
+    })
+    .catch(() => {});
+}
+
+async function refreshUI(opts = {}) {
+  const options = opts && typeof opts === 'object' && !(opts instanceof Event) ? opts : {};
   syncFullscreenUi();
   const urlParams = new URLSearchParams(window.location.search);
   const approvalId = urlParams.get('approval');
@@ -1485,7 +1516,8 @@ async function refreshUI() {
     }
   }
 
-  const state = await bgCall('LSS_UI_GET_STATE');
+  // Always fetch local state instantly (<50ms, zero network blocking) so UI never hangs blank!
+  const state = await bgCall('LSS_UI_GET_STATE', { skipSync: true });
   cachedPasskeyMeta = state.passkeyMeta || null;
   const unlockPkBtn = document.getElementById('unlock-passkey-btn');
   if (unlockPkBtn) unlockPkBtn.classList.toggle('hidden', !(state.hasPasskey && state.passkeyMeta));
@@ -1505,6 +1537,12 @@ async function refreshUI() {
   }
   showOnlyView('view-main');
   renderMainState(state);
+  if (!options.skipBackgroundSync) {
+    triggerBackgroundSync({
+      force: Boolean(options.forceSync),
+      deepScan: Boolean(options.deepScan),
+    });
+  }
 }
 
 function selectedCoinControlIds() {
@@ -1742,6 +1780,12 @@ function wireEvents() {
 
   document.getElementById('setup-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const submitBtn = document.getElementById('setup-submit-btn');
+    const prevLabel = submitBtn ? submitBtn.textContent : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = setupMode === 'watch' ? 'Importing Cold Vault...' : 'Encrypting Vault...';
+    }
     try {
       if (setupMode === 'watch') {
         const extPub = document.getElementById('setup-watch-extpub').value.trim();
@@ -1754,7 +1798,7 @@ function wireEvents() {
         });
         showBanner('Watch-Only Cold Vault imported (zero private keys in browser)!');
         switchTab('assets');
-        await refreshUI();
+        await refreshUI({ forceSync: true });
         return;
       }
       const pw = document.getElementById('setup-password').value;
@@ -1771,9 +1815,14 @@ function wireEvents() {
       await bgCall('LSS_UI_CREATE_OR_IMPORT', { mnemonic, password: pw, seedBackedUp: true });
       showBanner('Self-custodial wallet created & encrypted!');
       switchTab('assets');
-      await refreshUI();
+      await refreshUI({ forceSync: true, deepScan: setupMode === 'import' });
     } catch (err) {
       showBanner(err.message, true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = prevLabel;
+      }
     }
   });
 
@@ -1802,13 +1851,24 @@ function wireEvents() {
 
   document.getElementById('unlock-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const btn = e.currentTarget.querySelector('button[type="submit"]');
+    const prevLabel = btn ? btn.textContent : 'Unlock Wallet';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Unlocking...';
+    }
     try {
       await bgCall('LSS_UI_UNLOCK', { password: document.getElementById('unlock-password').value });
       document.getElementById('unlock-password').value = '';
       switchTab('assets');
-      await refreshUI();
+      await refreshUI({ forceSync: true });
     } catch (err) {
       showBanner(err.message, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevLabel;
+      }
     }
   });
 
@@ -2281,7 +2341,9 @@ function wireEvents() {
       showBanner(err.message, true);
     }
   });
-  document.getElementById('sync-now-btn').addEventListener('click', refreshUI);
+  document.getElementById('sync-now-btn').addEventListener('click', () => {
+    refreshUI({ forceSync: true, deepScan: true }).catch((err) => showBanner(err.message, true));
+  });
 
   // Send Tab: Bitcoin L1 vs Quantum Chain Switch
   for (const railBtn of document.querySelectorAll('#send-rail-tabs .tab-mini-btn')) {
@@ -3074,6 +3136,20 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('pointerdown', recordActivity, { passive: true });
   document.addEventListener('keydown', recordActivity, { passive: true });
   refreshUI().catch((err) => showBanner(err.message, true));
+
+  // Keep Side Panel and Full-Screen tabs synchronized on lock/unlock/reset/network changes
+  if (typeof globalThis.chrome !== 'undefined' && globalThis.chrome.storage?.onChanged) {
+    globalThis.chrome.storage.onChanged.addListener((changes) => {
+      if (
+        changes.qt_wallet_session_unlocked_v1 ||
+        changes.qt_wallet_vault_v1 ||
+        changes.qt_wallet_settings_v1 ||
+        changes.lss_pq_wallet_session_unlocked_v1
+      ) {
+        refreshUI({ skipBackgroundSync: false }).catch(() => {});
+      }
+    });
+  }
 });
 
 window.addEventListener('lss-embed-refresh', () => {

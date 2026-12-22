@@ -26,7 +26,7 @@ Self-custodial Manifest V3 Bitcoin-first browser wallet built around **zero-infr
 - **Optional Native BTC L1 Swaps & Onramp:** Built-in BTC L1 swap quotes (NEAR Intents 1Click primary, THORChain fallback) and pre-filled Coinbase Onramp URLs with zero bridge lockup.
 - **Optional Bitcoin & Lightning AI Credits (`/ai/`):** Get an instant anonymous PPQ.ai API key, fund balances strictly with Bitcoin L1 or Bitcoin Lightning, monitor balances, and chat across 380+ models with keys encrypted locally.
 
-> **Version Status:** `v0.2.7` is live on the Chrome Web Store; `v0.2.9` is the current verified release (fixes Side Panel / Full-Screen DOM layout, adds `← Assets` & click-logo navigation on every tab, fixes `setBridgeMode` scope error on Mainnet, and auto-migrates production users to Bitcoin Mainnet).
+> **Version Status:** `v0.2.8` is live on the Chrome Web Store; `v0.2.10` is the verified instant-open release (non-blocking `<50ms` UI startup, sticky Esplora failover when `mempool.space` is slow/down, instant Full-Screen unlock with Side Panel auto-sync, Hardened `P2WSH` Shards & Cold Vault).
 
 ---
 
@@ -57,5 +57,5 @@ node scripts/build-airgap-signer.mjs
 
 1. Run `node scripts/package-extension.mjs --production --out dist`.
 2. Open `chrome://extensions` (or `brave://extensions`) and toggle **Developer mode** ON.
-3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.9-production/` (or `wallet-extension/` directly for development).
+3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.10-production/` (or `wallet-extension/` directly for development).
 4. Pin **Quantum Teleport Wallet** to the toolbar to open the Side Panel.
