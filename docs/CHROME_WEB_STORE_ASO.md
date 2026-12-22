@@ -46,3 +46,15 @@ Security & Transparency:
 - Offline Cold Vault Signer: https://teleporter.finance/vault/
 - Support: support@teleporter.finance | Security: security@teleporter.finance
 ```
+
+---
+
+## 3. Chrome Web Store Screenshot Pack (`1280×800`, 24-bit RGB PNG, No Alpha)
+
+Generated in `dist/store-screenshots/` in recommended Chrome Web Store upload order:
+
+1. `01_built_to_survive_quantum.png` — **"Built to Survive Quantum Attacks."** Hero overview with live `v0.2.10` Watch-Only Cold Vault Side Panel UI (`Connected • Mainnet`, `Air-Gapped PSBT (0 keys in browser)`), Sharded Spends, and 256-bit Quantum Bunker callouts.
+2. `02_sharded_spends_today.png` — **"Sharded Spends. Protected Today."** Highlights live Bitcoin Mainnet Hardened 256-bit `P2WSH` Shards: zero `zpub` / chain code in Chrome, automatic 1–5 dust-safe change splitting (`>= 100,000 sats`), and Air-Gapped BIP-174 PSBT signing over USB.
+3. `03_quantum_bunker_and_audit.png` — **"Quantum Bunker & Live UTXO Audit."** Showcases the live Shield tab: 256-bit SHA-256 spend-locked `P2WSH` Quantum Bunker, instant Taproot/Legacy/reused SegWit exposure grading, and Watch-Only Cold Address Monitor.
+4. `04_expanding_pq_protocols.png` — **"Expanding Post-Quantum Protocol Support."** Honest 4-pillar roadmap anchored on conservative pure-hash cryptography (`SHA-2` / NIST FIPS 205 `SLH-DSA-SHA2-128s`): Bitcoin L1 (`Live Today + BIP-360 Ready` / `SHRINCS`), Quantum Teleport Chain (`Phase 2 R&D • FIPS 205` / Pure-Hash FRI-STARK), Ethereum & L2s (`Ecosystem Alignment` — Lean Consensus, Recursive STARKs, EIP-7702 PQ Accounts), and Solana Ecosystem (`Ecosystem Alignment` — `SLH-DSA-128s` Recovery, Quantumglow, Winternitz Vaults).
+5. `05_instant_self_custody.png` — **"Fast, Verifiable, 100% Local."** Dual live views of Cold Vault 62-char `P2WSH` Receive QR and Bitcoin & Lightning AI Token Credits, highlighting `<50ms` instant open, Esplora failover, AES-256-GCM + Passkey unlock, and reproducible builds.
