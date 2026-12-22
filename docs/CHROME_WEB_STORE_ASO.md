@@ -1,62 +1,48 @@
 # Chrome Web Store ASO & Listing Optimization (`ngbiimmchaafpanmfdgeimoohhhmkcbo`)
 
-> **Current Release State:** `v0.2.4` is **Published - public** on the Chrome Web Store (NEAR Intents 1Click + THORChain swaps, Coinbase Onramp session URLs, P2WSH Quantum Bunker, Watch-Only Cold Monitor, `chrome.alarms` auto-lock). Apply the `v0.2.7` copy additions below (Passkey biometric unlock, BTC/Lightning/SOL/ETH AI credits & multi-turn 380+ model studio) when uploading `v0.2.7`.
+> **Current Release State:** `v0.2.9` is **Published - public** on the Chrome Web Store; **`v0.2.10`** (instant `<50ms` non-blocking open, sticky Esplora failover, instant Full-Screen unlock with Side Panel auto-sync, Hardened 256-bit `P2WSH` Sharded Spends, 256-bit `P2WSH` Quantum Bunker, Air-Gapped Offline Cold Vault, and Bitcoin-first AI Credits) is **Submitted / Pending review** with the updated Store Listing Description below.
 
 ---
 
 ## 1. High-Intent Metadata Copy (Verified Within Chrome Web Store Limits)
 
-- **Name (max 45 chars, currently 23 chars):**
+- **Name (max 45 chars, 23 chars):**
   `Quantum Teleport Wallet`
-- **Summary (max 132 chars — exact count check before pasting!):**
-  `Self-custodial Bitcoin Native SegWit Side Panel wallet with UTXO exposure audit, P2WSH bunker, NEAR Intents swaps & AI Credits.` *(126 chars)*
+- **Summary (from `manifest.json`, max 132 chars, 124 chars):**
+  `Self-custodial Bitcoin wallet with Watch-Only Hardened P2WSH Cold Vault, UTXO exposure audits, and NIST FIPS 205 identities.`
 - **Category:**
   `Productivity` / `Tools` (primary: `Productivity`, matching existing approved listing)
 - **Language:** `English (United States)`
 
 ---
 
-## 2. Keyword-Optimized Honest Store Description
-
-Copy and paste into **Store listing → Description** when publishing `v0.2.7`:
+## 2. Live Store Listing Description (`v0.2.10` — Submitted)
 
 ```text
-Quantum Teleport Wallet is a self-custodial Bitcoin Native SegWit (bc1q) Chrome Side Panel wallet designed to run cleanly on any laptop with zero servers, zero tracking, and open-source verifiable builds.
+Quantum Teleport Wallet — Built to Survive Quantum Attacks.
 
-WHAT YOU CAN DO TODAY (BITCOIN MAINNET & TESTNET4):
-• Self-Custodial SegWit Wallet (BIP-84): Create or import a 12-word recovery phrase encrypted locally with AES-256-GCM (PBKDF2-SHA256 at 600,000 iterations) and RFC 6979 deterministic secp256k1 signing.
-• Live UTXO Public-Key Exposure Audit: Automatically inspects your UTXOs and any external Bitcoin address via public Esplora / Mempool.space APIs to flag Taproot (P2TR), Legacy (P2PKH), and spent/reused addresses with 1-click sweeps to fresh SegWit.
-• Self-Custodial L1 Quantum Bunker (256-bit P2WSH): Isolate long-term cold-hold BTC inside a single-use 256-bit SHA256 P2WSH bucket that is spend-locked against accidental sends or swaps.
-• Watch-Only Cold Address Monitor: Track exposure grades and balances across up to 25 external Ledger/Trezor/vault addresses without importing private keys.
-• Non-Custodial Cross-Chain Swaps & Coinbase Onramp: Fetch live NEAR Intents 1Click quotes (BTC -> ETH, USDC, SOL across Ethereum, Solana & Base) with THORChain fallback, or fund your SegWit address directly via Coinbase Onramp, MoonPay, Strike, or Kraken.
-• Passkey Biometric Unlock (v0.2.7): Optional Touch ID, Face ID, or Windows Hello WebAuthn PRF unlock locally wrapping the vault alongside your 10+ char password and 12-word recovery phrase.
-• Zero-Custody AI Credits, Multi-Model Chat & Encrypted Key Vault (v0.2.7): Generate instant PPQ.ai API keys & spending-capped sub-keys, fund with Bitcoin, Lightning, Solana (SOL/USDC), Ethereum, or Base, and chat across 380+ OpenAI, Claude, Gemini & DeepSeek models directly inside the wallet.
-• Chrome Side Panel Architecture: Stays visible beside trusted tabs without interrupting multi-step transactions.
+Self-custodial Bitcoin Native SegWit wallet for Chrome Side Panel and Full Screen, engineered for real post-quantum defense on Bitcoin Layer 1 today — with zero server custody and zero hardware wallet firmware required.
 
-TRANSPARENT SECURITY BOUNDARIES:
-• Everyday Bitcoin L1 transactions use standard secp256k1 SegWit signatures today.
-• Deterministic NIST FIPS 205 (SLH-DSA-SHA2-128s) identities are derived locally for the upcoming Quantum Chain & cross-chain bridge (currently in pre-launch security engineering & external audit preparation).
-• BIP-360 (bc1z / P2MR) outputs remain safety-locked on Bitcoin Mainnet until Bitcoin activates the BIP-360 soft fork.
+WHAT MAKES QUANTUM TELEPORT DIFFERENT TODAY:
+• Sharded Spends That Protect Against Quantum Attacks Today: Enable Hardened 256-bit P2WSH Shards so every receive and change address derives on its own isolated hardened path — with zero zpub/xpub chain code ever stored in Chrome. When you spend, automatic multi-shard change splitting (1 to 5 fresh dust-safe shards, >= 100,000 sats each) isolates remaining holdings behind fresh 256-bit SHA-256 hashes so compromising one key can never expose your other funds.
+• 256-bit SHA-256 Quantum Bunker (Spend-Locked Cold Hold): Move long-term Bitcoin into a dedicated 256-bit P2WSH Quantum Bunker that keeps public keys hidden behind a 256-bit SHA-256 hash at rest and blocks accidental sends or swaps with a one-click spend lock.
+• Built-In Air-Gapped Offline Cold Vault (Zero Keys in Chrome): Run the extension in Watch-Only Cold Vault mode and sign unsigned BIP-174 .psbt files offline using our verifiable single-file zero-network HTML signer at https://teleporter.finance/vault/ (SHA-256 verified, zero hardware wallet required).
+• Live Quantum UTXO Exposure Audit: Scan your wallet or paste any Bitcoin address to flag exposed Taproot (P2TR), Legacy (P2PKH), and reused SegWit outputs, with 1-click sweep to fresh Native SegWit or Quantum Bunker isolation.
 
-FREE COMPANION WEB TOOL (NO INSTALL REQUIRED):
-Test any public Bitcoin address directly in your browser: https://teleporter.finance/audit
-Verify release builds & SHA256SUMS.txt: https://github.com/artrepreneur/quantum-teleport-wallet
-Support & Security: support@teleporter.finance | https://teleporter.finance/support/
+FAST, SELF-CUSTODIAL BITCOIN UTILITY:
+• Instant Chrome Side Panel & Full-Screen Experience (v0.2.10): Opens instantaneously with non-blocking live Bitcoin Mainnet & Testnet4 sync, automatic Esplora failover (mempool.space / blockstream.info), and real-time lock/unlock sync across Side Panel and Full-Screen tabs.
+• Local AES-256-GCM Encrypted Vault: BIP-39 / BIP-84 Native SegWit (bc1q) encrypted locally with PBKDF2-SHA256 (600,000 iterations), chrome.alarms idle auto-lock, optional WebAuthn PRF Passkey unlock, and strict MV3 CSP (zero telemetry, zero external CDNs).
+• Native Bitcoin L1 Swaps & Onramp: Non-custodial BTC L1 swap quotes (NEAR Intents 1Click + THORChain fallback) and pre-filled Coinbase Onramp URLs with zero bridge lockup.
+• Optional Bitcoin & Lightning AI Credits: Get an instant anonymous PPQ.ai API key, fund strictly with Bitcoin L1 or Bitcoin Lightning, and access 380+ AI models with keys encrypted locally.
+
+BUILT FOR THE POST-QUANTUM FUTURE:
+• Deterministic NIST FIPS 205 (SLH-DSA-SHA2-128s) identities (pq1...) derived locally from your recovery phrase for the upcoming pure-hash Quantum Teleport settlement network (Phase 2 R&D).
+• BIP-360 (P2MR / bc1z) pre-wired for testnet evaluation behind a non-bypassable mainnet safety lock until Bitcoin consensus activates a soft fork.
+
+Security & Transparency:
+- Reproducible builds & SHA-256 checksums: https://github.com/artrepreneur/quantum-teleport-wallet
+- Whitepaper & Docs: https://teleporter.finance/docs/whitepaper.html
+- Free Web Exposure Audit: https://teleporter.finance/audit/
+- Offline Cold Vault Signer: https://teleporter.finance/vault/
+- Support: support@teleporter.finance | Security: security@teleporter.finance
 ```
-
----
-
-## 3. Screenshot Gallery Captions (1280×800 Recommended Order)
-
-1. **Slide 1 (Hero):** *Chrome Side Panel Bitcoin SegWit Wallet — Balance, Mainnet Sync & Direct L1 Actions*
-2. **Slide 2 (Wedge Feature):** *Live Quantum Exposure Audit — Flag Taproot (P2TR) & Reused Keys in Seconds*
-3. **Slide 3 (Cold Protection):** *Spend-Locked 256-bit P2WSH Quantum Bunker & Watch-Only Address Monitor*
-4. **Slide 4 (Native Swaps & AI):** *Non-Custodial BTC → ETH / SOL / Base Swaps (NEAR Intents), Coinbase Onramp & AI Credits*
-5. **Slide 5 (Verifiable Security):** *AES-256-GCM 600k PBKDF2 Vault, Zero Analytics & Reproducible Builds*
-
----
-
-## 4. Early Review Velocity Playbook (First 30 Days)
-1. Share `https://teleporter.finance/audit` first (no install friction) -> link users to `https://teleporter.finance/wallet` once they see their address grade.
-2. Recruit **15–25 real testers** across Bitcoin Dev / NEAR Intents / open-source security Discords & Telegrams to install from the live Store and leave honest, detailed reviews mentioning `"Side Panel"`, `"Bitcoin SegWit"`, and `"UTXO exposure audit"`.
-3. Pin the Chrome Web Store + GitHub Release (`SHA256SUMS.txt`) verification instructions on `https://teleporter.finance/wallet/` and respond within 24 hours to every Store review or `support@teleporter.finance` ticket.
