@@ -302,6 +302,18 @@ function main() {
     fs.rmSync(tempPkgPath, { force: true });
   }
 
+  // Normalize mtimes recursively so rebuilt .zip archives produce identical deterministic SHA-256 hashes
+  const FIXED_MTIME = new Date('2026-01-01T00:00:00Z');
+  function normalizeMtimes(dirPath) {
+    for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      const p = path.join(dirPath, ent.name);
+      if (ent.isDirectory()) normalizeMtimes(p);
+      fs.utimesSync(p, FIXED_MTIME, FIXED_MTIME);
+    }
+    fs.utimesSync(dirPath, FIXED_MTIME, FIXED_MTIME);
+  }
+  normalizeMtimes(stageDir);
+
   execFileSync('/usr/bin/zip', ['-q', '-r', '-X', zipPath, bundleName], { cwd: outDir });
   const zipSha = sha256File(zipPath);
 

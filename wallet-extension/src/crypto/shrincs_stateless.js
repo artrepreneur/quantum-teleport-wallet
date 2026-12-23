@@ -34,16 +34,42 @@ const SEED48_DOMAIN_PREFIX = 'QT-SHRINCS-SEED48-V1';
 const RANDOMIZER_DOMAIN_PREFIX = 'QT-SHRINCS-RAND-V1';
 const WOTSC_DOMAIN_PREFIX = 'QT-SHRINCS-WOTSC-V1';
 
-function toBytes(input, label = 'input') {
+function toKeyBytes(input, label = 'input') {
   if (input instanceof Uint8Array) return input;
   if (typeof input === 'string') {
     const clean = input.trim();
     if (/^(0x)?[0-9a-fA-F]+$/.test(clean) && clean.replace(/^0x/, '').length % 2 === 0) {
       return hexToBytes(clean);
     }
-    return utf8ToBytes(clean);
+    throw new Error(`Invalid ${label}: expected Uint8Array or hex string`);
   }
-  throw new Error(`Invalid ${label}: expected Uint8Array or string`);
+  throw new Error(`Invalid ${label}: expected Uint8Array or hex string`);
+}
+
+function toMessageBytes(input, label = 'message') {
+  if (input instanceof Uint8Array) return input;
+  if (typeof input === 'string') {
+    // Never auto-guess raw hex for plain UTF-8 strings (e.g. "deadbeef" stays UTF-8 unless explicitly Uint8Array).
+    return utf8ToBytes(input);
+  }
+  throw new Error(`Invalid ${label}: expected Uint8Array or UTF-8 string`);
+}
+
+function hasSubsliceOverlap(a, b, windowLen = 8) {
+  if (!a || !b || a.length < windowLen || b.length < windowLen) return false;
+  for (let i = 0; i <= a.length - windowLen; i++) {
+    for (let j = 0; j <= b.length - windowLen; j++) {
+      let match = true;
+      for (let k = 0; k < windowLen; k++) {
+        if (a[i + k] !== b[j + k]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return true;
+    }
+  }
+  return false;
 }
 
 function bytesEqual(a, b) {
@@ -57,12 +83,11 @@ function bytesEqual(a, b) {
  * Derive a domain-separated 48-byte PQ key triple (skSeed || skPrf || pkSeed)
  * per keyIndex and per fixed pruning/parameter setting.
  *
- * Guarantees:
- * - Distinct public seed (pkSeed) and independent secret seeds (skSeed, skPrf) per key.
- * - Changing `pruningMode` or `setting` derives a completely independent 48-byte triple.
+ * Uses explicit uint32 length prefixes for `setting` and `pruningMode` to prevent
+ * delimiter-collision ambiguity (e.g. ("A|B","C") vs ("A","B|C")).
  */
 export function deriveShrincsKeySeed48(masterSeedInput, opts = {}) {
-  const masterSeed = toBytes(masterSeedInput, 'masterSeed');
+  const masterSeed = toKeyBytes(masterSeedInput, 'masterSeed');
   if (masterSeed.length < 32) {
     throw new Error('masterSeed must be at least 32 bytes');
   }
@@ -76,12 +101,20 @@ export function deriveShrincsKeySeed48(masterSeedInput, opts = {}) {
     throw new Error('setting and pruningMode must be non-empty strings');
   }
 
-  const tagBase = utf8ToBytes(`${SEED48_DOMAIN_PREFIX}|${setting}|${pruningMode}|`);
-  const idxBytes = u32be(keyIndex);
+  const settingBytes = utf8ToBytes(setting);
+  const pruningBytes = utf8ToBytes(pruningMode);
+  const domainHeader = concatBytes([
+    utf8ToBytes(SEED48_DOMAIN_PREFIX),
+    u32be(settingBytes.length),
+    settingBytes,
+    u32be(pruningBytes.length),
+    pruningBytes,
+    u32be(keyIndex),
+  ]);
 
-  const skSeed = sha256(concatBytes([tagBase, idxBytes, utf8ToBytes('|SK_SEED|'), masterSeed])).subarray(0, 16);
-  const skPrf = sha256(concatBytes([tagBase, idxBytes, utf8ToBytes('|SK_PRF|'), masterSeed])).subarray(0, 16);
-  const pkSeed = sha256(concatBytes([tagBase, idxBytes, utf8ToBytes('|PK_SEED|'), masterSeed])).subarray(0, 16);
+  const skSeed = sha256(concatBytes([domainHeader, new Uint8Array([0x01]), masterSeed])).subarray(0, 16);
+  const skPrf = sha256(concatBytes([domainHeader, new Uint8Array([0x02]), masterSeed])).subarray(0, 16);
+  const pkSeed = sha256(concatBytes([domainHeader, new Uint8Array([0x03]), masterSeed])).subarray(0, 16);
   const seed48 = concatBytes([skSeed, skPrf, pkSeed]);
 
   return {
@@ -112,9 +145,9 @@ export function deriveShrincsRandomizer({
   context = 'SHRINCS-STATELESS-SIGN',
   statePosition = null,
 }) {
-  const skPrfBytes = toBytes(skPrf, 'skPrf');
-  const pkSeedBytes = toBytes(pkSeed, 'pkSeed');
-  const msgBytes = toBytes(message, 'message');
+  const skPrfBytes = toKeyBytes(skPrf, 'skPrf');
+  const pkSeedBytes = toKeyBytes(pkSeed, 'pkSeed');
+  const msgBytes = toMessageBytes(message, 'message');
   const ctxBytes = utf8ToBytes(String(context || ''));
 
   if (skPrfBytes.length !== 16) throw new Error('skPrf must be 16 bytes');
@@ -167,13 +200,15 @@ function wotsCHash(pkSeedBytes, adrsBytes, msgBytes, counter) {
 }
 
 /**
- * WOTS+C signer grinding: MUST always return the strictly lowest valid counter >= 0
- * whose base-16 digit sum equals targetSum (default 240 for len=32, w=16).
+ * Interim research helper for WOTS+C lowest-valid-counter grinding.
+ * NOTE: Draft SHRINCS PR #2407 uses WOTS+C with a 16-bit counter in stateful mode only
+ * (not stateless mode) with draft-specific tweakable hashes; this helper is NOT wire-compatible
+ * with PR #2407 and is provided solely as a minimal-counter grinding reference utility.
  */
 export function findLowestWotsCCounter(pkSeedInput, adrsInput, msgInput, opts = {}) {
-  const pkSeed = toBytes(pkSeedInput, 'pkSeed');
-  const adrs = toBytes(adrsInput, 'adrs');
-  const msg = toBytes(msgInput, 'msg');
+  const pkSeed = toKeyBytes(pkSeedInput, 'pkSeed');
+  const adrs = toKeyBytes(adrsInput, 'adrs');
+  const msg = toMessageBytes(msgInput, 'msg');
   const len = Number(opts.len ?? 32);
   const targetSum = Number(opts.targetSum ?? Math.floor((len * 15) / 2));
   const maxCounter = Number(opts.maxCounter ?? 1 << 18);
@@ -204,9 +239,9 @@ export function findLowestWotsCCounter(pkSeedInput, adrsInput, msgInput, opts = 
  * - When `requireMinimal: true` (for signer-side self-audit), rejects non-minimal counters.
  */
 export function verifyWotsCCounter(pkSeedInput, adrsInput, msgInput, counter, opts = {}) {
-  const pkSeed = toBytes(pkSeedInput, 'pkSeed');
-  const adrs = toBytes(adrsInput, 'adrs');
-  const msg = toBytes(msgInput, 'msg');
+  const pkSeed = toKeyBytes(pkSeedInput, 'pkSeed');
+  const adrs = toKeyBytes(adrsInput, 'adrs');
+  const msg = toMessageBytes(msgInput, 'msg');
   const len = Number(opts.len ?? 32);
   const targetSum = Number(opts.targetSum ?? Math.floor((len * 15) / 2));
 
@@ -304,6 +339,16 @@ export function verifyOfflineP2mrTree({
   const rebuiltTree = buildDefaultWalletP2mrTree(slhPk32, btcFallbackPub33);
   const rebuiltAddr = encodeP2mrAddress(rebuiltTree.root32, network);
   const errors = [];
+  const hasHostClaim = Boolean(
+    String(hostClaimedRootHex || '').trim() ||
+    String(hostClaimedAddress || '').trim() ||
+    Array.isArray(hostClaimedLeaves)
+  );
+  if (!hasHostClaim) {
+    errors.push(
+      'NO_HOST_CLAIM_PROVIDED: Rebuilt tree locally, but no host-claimed root, address, or leaves were supplied to verify.'
+    );
+  }
 
   if (hostClaimedRootHex) {
     const cleanHost = String(hostClaimedRootHex).trim().replace(/^0x/i, '').toLowerCase();
@@ -372,24 +417,36 @@ export function assertHybridKeyIsolation({
   pqSkSeed16,
   pqSkPrf16,
   pqRandomizer16,
+  previousClassicalNonces = [],
+  previousPqRandomizers = [],
 }) {
-  const cPriv = toBytes(classicalPriv32, 'classicalPriv32');
-  const cNonce = toBytes(classicalNonce32, 'classicalNonce32');
-  const pSeed = toBytes(pqSkSeed16, 'pqSkSeed16');
-  const pPrf = toBytes(pqSkPrf16, 'pqSkPrf16');
-  const pRand = toBytes(pqRandomizer16, 'pqRandomizer16');
+  const cPriv = toKeyBytes(classicalPriv32, 'classicalPriv32');
+  const cNonce = toKeyBytes(classicalNonce32, 'classicalNonce32');
+  const pSeed = toKeyBytes(pqSkSeed16, 'pqSkSeed16');
+  const pPrf = toKeyBytes(pqSkPrf16, 'pqSkPrf16');
+  const pRand = toKeyBytes(pqRandomizer16, 'pqRandomizer16');
 
-  if (bytesEqual(cPriv.subarray(0, 16), pSeed) || bytesEqual(cPriv.subarray(16, 32), pSeed)) {
+  if (hasSubsliceOverlap(cPriv, pSeed, 8)) {
     throw new Error('HYBRID_ISOLATION_VIOLATION: Classical private key overlaps PQ skSeed');
   }
-  if (bytesEqual(cPriv.subarray(0, 16), pPrf) || bytesEqual(cPriv.subarray(16, 32), pPrf)) {
+  if (hasSubsliceOverlap(cPriv, pPrf, 8)) {
     throw new Error('HYBRID_ISOLATION_VIOLATION: Classical private key overlaps PQ skPrf');
   }
-  if (bytesEqual(cNonce.subarray(0, 16), pRand) || bytesEqual(cNonce.subarray(16, 32), pRand)) {
+  if (hasSubsliceOverlap(cNonce, pRand, 8)) {
     throw new Error('HYBRID_ISOLATION_VIOLATION: Classical nonce overlaps PQ randomizer');
   }
-  if (bytesEqual(pSeed, pPrf)) {
+  if (hasSubsliceOverlap(pSeed, pPrf, 8)) {
     throw new Error('HYBRID_ISOLATION_VIOLATION: PQ skSeed and skPrf must be independent');
+  }
+  for (const prev of previousClassicalNonces || []) {
+    if (bytesEqual(cNonce, toKeyBytes(prev, 'previousClassicalNonce'))) {
+      throw new Error('HYBRID_ISOLATION_VIOLATION: Classical signing nonce reused');
+    }
+  }
+  for (const prev of previousPqRandomizers || []) {
+    if (bytesEqual(pRand, toKeyBytes(prev, 'previousPqRandomizer'))) {
+      throw new Error('HYBRID_ISOLATION_VIOLATION: PQ signing randomizer reused');
+    }
   }
   return { isolated: true };
 }

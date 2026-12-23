@@ -16,6 +16,8 @@ import {
   estimateSegwitTxVbytes,
   finalizeAndVerifySignedPsbt,
   inspectSegwitPsbt,
+  parseRawTx,
+  scriptPubKeyToAddress,
 } from './crypto/btc_tx.js';
 import { parseExtendedPubKey, parseHardenedShardBundle } from './crypto/btc_keys.js';
 import {
@@ -23,6 +25,7 @@ import {
   buildEsploraEndpoints,
   defaultEsploraUrlForNetwork,
   fetchAddressOverview,
+  fetchRawTxHexEsplora,
   fetchSpotBtcUsd,
   fetchWalletEsploraSnapshot,
   isLiveBitcoinNetwork,
@@ -96,6 +99,7 @@ export function createWalletController({
   nowFn = () => Date.now(),
 }) {
   let unlockedWallet = null;
+  let sessionGeneration = 0;
   const activeFetch = (...args) => {
     const fn = fetchImpl || globalThis.fetch;
     if (typeof fn !== 'function') throw new Error('Fetch API unavailable');
@@ -304,6 +308,7 @@ export function createWalletController({
       if (lastActive !== undefined && lastActive !== null) {
         const elapsedMs = Number(nowFn()) - Number(lastActive);
         if (elapsedMs > timeoutMin * 60 * 1000) {
+          sessionGeneration += 1;
           unlockedWallet = null;
           await storage.setSession(STORAGE_KEY_SESSION, null);
           await storage.setSession(LEGACY_STORAGE_KEY_SESSION, null);
@@ -317,7 +322,10 @@ export function createWalletController({
     return unlockedWallet;
   }
 
-  async function setSessionWallet(wallet) {
+  async function setSessionWallet(wallet, opts = {}) {
+    if (!wallet || opts.bumpGeneration !== false) {
+      sessionGeneration += 1;
+    }
     unlockedWallet = wallet;
     await storage.setSession(STORAGE_KEY_SESSION, wallet);
     if (!wallet) {
@@ -326,6 +334,72 @@ export function createWalletController({
     } else {
       await touchActivity();
     }
+  }
+
+  async function setSessionWalletIfCurrent(wallet, expectedGen) {
+    if (expectedGen !== sessionGeneration || !unlockedWallet) {
+      return false;
+    }
+    await setSessionWallet(wallet, { bumpGeneration: false });
+    return true;
+  }
+
+  function dappAccountView(wallet, settings) {
+    if (!wallet) return null;
+    // Strict minimal view for external websites: omits extPub (watch-only zpub), raw public keys,
+    // full HD derivation list, and P2MR script-tree leaves.
+    return {
+      watchOnly: Boolean(wallet.watchOnly),
+      watchMode: wallet.watchMode || (wallet.watchOnly ? 'XPUB' : 'HOT'),
+      pqAddress: wallet.pqAddress || '',
+      btcSegwitAddress: wallet.btcP2wpkhAddress,
+      btcP2wshAddress: wallet.btcP2wshAddress,
+      btcP2mrAddress: wallet.p2mrAddress,
+      network: settings.network,
+      bip361Phase: settings.bip361Phase,
+      bip360MainnetActive: settings.bip360MainnetActive,
+      standard: 'NIST-FIPS-205-SLH-DSA-SHA2-128s',
+      embeddedPlugin: embeddedFlag,
+    };
+  }
+
+  function inspectAndValidateRawTxOutputs(rawTxHex, settings) {
+    const cleanHex = String(rawTxHex || '').trim().replace(/^0x/i, '');
+    if (!/^[0-9a-fA-F]+$/.test(cleanHex) || cleanHex.length < 20 || cleanHex.length % 2 !== 0) {
+      throw new Error('ERR_INVALID_RAW_TX: Invalid raw Bitcoin transaction hex');
+    }
+    const parsed = parseRawTx(cleanHex);
+    const decodedOutputs = [];
+    let totalOutputSats = 0;
+    for (let i = 0; i < parsed.outputs.length; i++) {
+      const out = parsed.outputs[i];
+      const spk = out.scriptPubKey;
+      const isOpReturn = spk.length > 0 && spk[0] === 0x6a;
+      const address = isOpReturn ? 'OP_RETURN' : scriptPubKeyToAddress(spk, settings.network);
+      if (!isOpReturn) {
+        if (!address || address.startsWith('UNKNOWN_SCRIPT')) {
+          throw new Error(`ERR_UNSUPPORTED_OUTPUT_SCRIPT: Raw tx output[${i}] uses unrecognized scriptPubKey`);
+        }
+        enforceBip361SendPolicy(address, {
+          phase: settings.bip361Phase,
+          network: settings.network,
+          bip360MainnetActive: settings.bip360MainnetActive,
+        });
+      }
+      totalOutputSats += Number(out.valueSats || 0);
+      decodedOutputs.push({
+        index: i,
+        address,
+        valueSats: Number(out.valueSats || 0),
+        isOpReturn,
+      });
+    }
+    return {
+      txid: parsed.txidHex,
+      inputCount: parsed.inputs.length,
+      outputs: decodedOutputs,
+      totalOutputSats,
+    };
   }
 
   async function hasVaultStored() {
@@ -437,8 +511,8 @@ export function createWalletController({
     const curChg = Number(wallet.changeIndex || 0);
     const maxRecvWpkhIdx = activeOnly ? curRecv + 2 : Number.POSITIVE_INFINITY;
     const maxChgWpkhIdx = activeOnly ? curChg + 1 : Number.POSITIVE_INFINITY;
-    const maxBunkerP2wshIdx = activeOnly ? curRecv + 2 : Math.max(5, curRecv + 2);
-    const maxChgP2wshIdx = activeOnly ? curChg + 1 : Math.max(3, curChg + 2);
+    const maxBunkerP2wshIdx = activeOnly ? curRecv + 2 : Number.POSITIVE_INFINITY;
+    const maxChgP2wshIdx = activeOnly ? curChg + 1 : Number.POSITIVE_INFINITY;
 
     for (const k of wallet.btcHdKeys || []) {
       const idx = Number(k.index || 0);
@@ -547,6 +621,7 @@ export function createWalletController({
 
   async function fetchChainSnapshot(settings, wallet, opts = {}) {
     if (!wallet) return { online: false };
+    const genAtStart = sessionGeneration;
     const base = String(settings.rpcUrl || '').replace(/\/$/, '');
     const signableSet = getSignableBtcAddressSet(wallet);
     const useDirectEsplora =
@@ -598,11 +673,13 @@ export function createWalletController({
             }
           }
           if (nextRecv > Number(settings.btcIndex || 0) || nextChg > Number(settings.changeIndex || 0)) {
-            settings.btcIndex = nextRecv;
-            settings.changeIndex = nextChg;
-            await saveSettings(settings);
-            const bumped = rederiveActiveWallet(wallet, settings.network, nextRecv, nextChg);
-            await setSessionWallet(bumped);
+            if (genAtStart === sessionGeneration && unlockedWallet) {
+              settings.btcIndex = nextRecv;
+              settings.changeIndex = nextChg;
+              await saveSettings(settings);
+              const bumped = rederiveActiveWallet(wallet, settings.network, nextRecv, nextChg);
+              await setSessionWalletIfCurrent(bumped, genAtStart);
+            }
           }
         }
 
@@ -781,6 +858,27 @@ export function createWalletController({
       .sort((a, b) => Number(a.index || 0) - Number(b.index || 0));
     const changeSplitCount = Math.max(1, Math.min(5, Math.floor(Number(params.changeSplitCount || 1))));
     if (params.unsignedOnly === true || wallet.watchOnly) {
+      // Attach full previous transactions (PSBT_IN_NON_WITNESS_UTXO) when available on Esplora
+      // so the offline signer can verify every SegWit input value & defeat hidden-fee spoofing.
+      const prevTxHexByTxid = {};
+      const useEsploraPrev =
+        settings.btcBackendMode === 'ESPLORA_HTTP' ||
+        (isLiveBitcoinNetwork(settings.network) && settings.btcBackendMode !== 'BITCOIN_CORE_RPC');
+      if (useEsploraPrev) {
+        const uniqueTxids = Array.from(new Set(candidateUtxos.map((u) => u.txid).filter(Boolean)));
+        await Promise.all(
+          uniqueTxids.map(async (txid) => {
+            try {
+              prevTxHexByTxid[txid] = await fetchRawTxHexEsplora({
+                network: settings.network,
+                esploraUrl: settings.esploraUrl,
+                txid,
+                fetchImpl: activeFetch,
+              });
+            } catch (_) {}
+          })
+        );
+      }
       return buildUnsignedBtcPsbt({
         utxos: candidateUtxos,
         toAddress: String(params.toAddress || '').trim(),
@@ -798,6 +896,7 @@ export function createWalletController({
         bip360MainnetActive: settings.bip360MainnetActive,
         opReturnMemo: params.opReturnMemo || '',
         masterFingerprintHex: wallet.masterFingerprintHex || '',
+        prevTxHexByTxid,
       });
     }
     return buildAndSignBtcTransaction({
@@ -821,6 +920,7 @@ export function createWalletController({
   }
 
   async function broadcastAndRecordBtcTx(wallet, settings, base, built, opts = {}) {
+    const genAtStart = sessionGeneration;
     const useDirectEsplora =
       settings.btcBackendMode === 'ESPLORA_HTTP' ||
       (isLiveBitcoinNetwork(settings.network) && settings.btcBackendMode !== 'BITCOIN_CORE_RPC');
@@ -858,16 +958,18 @@ export function createWalletController({
     }
 
     if (built.changeSats && built.changeSats > 546) {
-      const chgStep = Math.max(1, Number(built.usedChangeCount || 1));
-      settings.changeIndex = Number(settings.changeIndex || 0) + chgStep;
-      await saveSettings(settings);
-      const rederived = rederiveActiveWallet(
-        wallet,
-        settings.network,
-        settings.btcIndex || 0,
-        settings.changeIndex
-      );
-      await setSessionWallet(rederived);
+      if (genAtStart === sessionGeneration && unlockedWallet) {
+        const chgStep = Math.max(1, Number(built.usedChangeCount || 1));
+        settings.changeIndex = Number(settings.changeIndex || 0) + chgStep;
+        await saveSettings(settings);
+        const rederived = rederiveActiveWallet(
+          wallet,
+          settings.network,
+          settings.btcIndex || 0,
+          settings.changeIndex
+        );
+        await setSessionWalletIfCurrent(rederived, genAtStart);
+      }
     }
     await notifyChange();
     return res;
@@ -1341,6 +1443,7 @@ export function createWalletController({
       }
 
       case 'LSS_UI_SET_SETTINGS': {
+        const genAtStart = sessionGeneration;
         if (wallet) await touchActivity();
         if (msg.network || msg.btcBackendMode || msg.esploraUrl || msg.rpcUrl) {
           invalidateSnapshotCache();
@@ -1378,14 +1481,14 @@ export function createWalletController({
         }
         if (msg.rpcUrl) settings.rpcUrl = String(msg.rpcUrl).trim();
         await saveSettings(settings);
-        if (wallet) {
+        if (wallet && genAtStart === sessionGeneration && unlockedWallet) {
           const rederived = rederiveActiveWallet(
             wallet,
             settings.network,
             settings.btcIndex || 0,
             settings.changeIndex || 0
           );
-          await setSessionWallet(rederived);
+          await setSessionWalletIfCurrent(rederived, genAtStart);
         }
         await notifyChange();
         return { settings, account: publicAccountView(await ensureSessionLoaded(), settings) };
@@ -1547,7 +1650,13 @@ export function createWalletController({
         if (!wallet) throw new Error('Wallet locked');
         if (!msg.rawTxHex) assertNotWatchOnly(wallet, 'Direct hot-wallet Bitcoin send');
         await touchActivity();
-        const built = msg.rawTxHex ? { rawTxHex: msg.rawTxHex } : await buildBtcTxFromWallet(wallet, settings, msg);
+        let built;
+        if (msg.rawTxHex) {
+          inspectAndValidateRawTxOutputs(msg.rawTxHex, settings);
+          built = { rawTxHex: msg.rawTxHex };
+        } else {
+          built = await buildBtcTxFromWallet(wallet, settings, msg);
+        }
         const res = await broadcastAndRecordBtcTx(wallet, settings, base, built, { amountSats: msg.amountSats });
         return {
           ...res,
@@ -1692,6 +1801,7 @@ export function createWalletController({
           bip360MainnetActive: settings.bip360MainnetActive,
         });
 
+        const sweepGenAtStart = sessionGeneration;
         const useDirectEsplora =
           settings.btcBackendMode === 'ESPLORA_HTTP' ||
           (isLiveBitcoinNetwork(settings.network) && settings.btcBackendMode !== 'BITCOIN_CORE_RPC');
@@ -1712,8 +1822,10 @@ export function createWalletController({
               },
             });
 
-        settings.btcIndex = freshIdx;
-        await saveSettings(settings);
+        if (sweepGenAtStart === sessionGeneration && unlockedWallet) {
+          settings.btcIndex = freshIdx;
+          await saveSettings(settings);
+        }
         await appendLocalTxRecord(settings.network, {
           txid: broadcastRes.txid,
           direction: 'OUT',
@@ -1726,7 +1838,7 @@ export function createWalletController({
           backend: broadcastRes.backend || settings.btcBackendMode,
           explorerUrl: broadcastRes.explorerUrl || null,
         });
-        await setSessionWallet(freshState);
+        await setSessionWalletIfCurrent(freshState, sweepGenAtStart);
         await notifyChange();
         return {
           ok: true,
@@ -2170,10 +2282,13 @@ export function createWalletController({
     }
     if (method === 'getAccounts') {
       if (!wallet || (!embeddedFlag && !settings.connectedOrigins[origin])) return null;
-      return publicAccountView(wallet, settings);
+      return dappAccountView(wallet, settings);
     }
     if (method === 'getBip360Info') {
       if (!wallet) return { locked: true };
+      if (!embeddedFlag && !settings.connectedOrigins[origin]) {
+        throw new Error(`Site ${origin} is not connected`);
+      }
       return {
         network: settings.network,
         bip361Phase: settings.bip361Phase,
@@ -2181,7 +2296,6 @@ export function createWalletController({
         p2mrAddress: wallet.p2mrAddress,
         p2mrMerkleRootHex: wallet.p2mrMerkleRootHex,
         p2mrScriptPubKeyHex: wallet.p2mrScriptPubKeyHex,
-        p2mrLeaves: wallet.p2mrLeaves,
       };
     }
     if (method === 'getFeeQuote') {
@@ -2193,7 +2307,7 @@ export function createWalletController({
           throw new Error('Create or unlock your vault inside the Quantum Teleport Wallet plugin first');
         }
       } else if (embeddedFlag || settings.connectedOrigins[origin]) {
-        return publicAccountView(wallet, settings);
+        return dappAccountView(wallet, settings);
       }
       const approved = await requestApproval({
         action: 'CONNECT_DAPP',
@@ -2207,7 +2321,7 @@ export function createWalletController({
       const latestSettings = await getSettings();
       latestSettings.connectedOrigins[origin] = { connectedAt: Date.now(), title };
       await saveSettings(latestSettings);
-      return publicAccountView(latestWallet, latestSettings);
+      return dappAccountView(latestWallet, latestSettings);
     }
 
     if (!wallet) throw new Error('Wallet is locked; open Quantum Teleport Wallet to unlock');
@@ -2251,10 +2365,19 @@ export function createWalletController({
     }
     if (method === 'sendBitcoin') {
       assertNotWatchOnly(wallet, 'dApp Bitcoin send');
+      let resolvedFeeRate = params.feeRateSatVb;
+      if (resolvedFeeRate === undefined || resolvedFeeRate === null || resolvedFeeRate === '') {
+        try {
+          const feeSnap = await fetchChainSnapshot(settings, wallet);
+          resolvedFeeRate = Number(feeSnap?.btcFees?.normalSatVb ?? 5);
+        } catch (_) {
+          resolvedFeeRate = 5;
+        }
+      }
       const safeSendParams = {
         toAddress: params.toAddress,
         amountSats: params.amountSats,
-        feeRateSatVb: params.feeRateSatVb,
+        feeRateSatVb: Number(resolvedFeeRate),
         selectedUtxoIds: params.selectedUtxoIds,
         opReturnMemo: params.opReturnMemo,
         isDappRequest: true,
@@ -2268,7 +2391,7 @@ export function createWalletController({
         action: 'SEND_BITCOIN_L1',
         origin,
         title,
-        summary: `Send ${Number(safeSendParams.amountSats || 0).toLocaleString()} sats BTC -> ${safeSendParams.toAddress} (${safeSendParams.feeRateSatVb || 5} sat/vB)`,
+        summary: `Send ${Number(safeSendParams.amountSats || 0).toLocaleString()} sats BTC -> ${safeSendParams.toAddress} (${safeSendParams.feeRateSatVb} sat/vB)`,
         details: safeSendParams,
       });
       if (!approved) throw new Error('Bitcoin send rejected');
@@ -2284,12 +2407,21 @@ export function createWalletController({
     }
     if (method === 'pushTx') {
       const rawTxHex = String(params.rawTxHex || '').trim();
+      const decoded = inspectAndValidateRawTxOutputs(rawTxHex, settings);
+      const outSummary = decoded.outputs
+        .map((o) => (o.isOpReturn ? 'OP_RETURN' : `${o.valueSats.toLocaleString()} sats -> ${o.address}`))
+        .join(', ');
       const approved = await requestApproval({
         action: 'PUSH_BTC_TX',
         origin,
         title,
-        summary: 'Broadcast signed Bitcoin transaction',
-        details: { rawTxHex },
+        summary: `Broadcast signed Bitcoin TX (${decoded.txid.slice(0, 12)}...): ${outSummary}`,
+        details: {
+          txid: decoded.txid,
+          inputCount: decoded.inputCount,
+          totalOutputSats: decoded.totalOutputSats,
+          outputs: decoded.outputs,
+        },
       });
       if (!approved) throw new Error('Broadcast rejected');
       return handleUiMessage({ type: 'LSS_UI_SEND_BTC_L1', rawTxHex, isDappRequest: true });

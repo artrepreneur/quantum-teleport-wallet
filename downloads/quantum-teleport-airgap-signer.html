@@ -273,7 +273,7 @@
         <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
           <div class="card-hdr">
             <h2 style="font-size:14px;">Full BIP-360 P2MR Script-Tree Verification (Never Trust Host Root)</h2>
-            <span class="pill pill-ok">Stateless SHRINCS Ready</span>
+            <span class="pill pill-ok">Local Tree Rebuild (No Host Root)</span>
           </div>
           <p class="muted" style="margin:0 0 8px;">Rebuilds ALL leaves (primary PQ leaf + backup fallback leaf) directly from your offline seed and rejects any host-chosen root mismatch.</p>
           <div class="kv" id="verify-p2mr-rebuilt-val">--</div>
@@ -1339,16 +1339,20 @@ function buildP2mrScriptTree(leavesInput) {
     })),
   };
 }
-function buildDefaultWalletP2mrTree(slhPk32, btcFallbackPub33) {
+function buildDefaultWalletP2mrTree(slhPk32, btcFallbackPub33Or32) {
   const slhPk = slhPk32 instanceof Uint8Array ? slhPk32 : hexToBytes(slhPk32);
-  const btcPub = btcFallbackPub33 instanceof Uint8Array ? btcFallbackPub33 : hexToBytes(btcFallbackPub33);
+  const btcPubRaw = btcFallbackPub33Or32 instanceof Uint8Array ? btcFallbackPub33Or32 : hexToBytes(btcFallbackPub33Or32);
   if (slhPk.length !== 32) throw new Error('Expected 32-byte SLH-DSA public key for PQ P2MR leaf');
-  if (btcPub.length !== 33) throw new Error('Expected 33-byte compressed pubkey for fallback P2MR leaf');
+  if (btcPubRaw.length !== 33 && btcPubRaw.length !== 32) {
+    throw new Error('Expected 32-byte x-only or 33-byte compressed pubkey for BIP-342 fallback P2MR leaf');
+  }
+  // BIP 342 Tapscript requires a 32-byte x-only pubkey (33-byte keys are unknown key types that succeed trivially).
+  const btcXOnly32 = btcPubRaw.length === 33 ? btcPubRaw.subarray(1, 33) : btcPubRaw;
 
-  // Experimental simnet PQ script leaf: <32B SLH-DSA pubkey> <0xb8 experimental OP_CHECKSIG_SLHDSA>
+  // Experimental simnet-only PQ placeholder leaf (NOT for mainnet: leaf version 0xc2 & opcode 0xb8 are unactivated draft placeholders).
   const pqScript = concatBytes([new Uint8Array([32]), slhPk, new Uint8Array([0xb8])]);
-  // Classical Tapscript fallback leaf: <33B compressed pubkey> OP_CHECKSIG (0xac)
-  const tapscriptFallback = concatBytes([new Uint8Array([33]), btcPub, new Uint8Array([0xac])]);
+  // BIP 342 Tapscript fallback leaf: <32B x-only pubkey> OP_CHECKSIG (0xac)
+  const tapscriptFallback = concatBytes([new Uint8Array([32]), btcXOnly32, new Uint8Array([0xac])]);
 
   return buildP2mrScriptTree([
     { label: 'PQ_SLHDSA_128S_LEAF', leafVersion: BIP360_PQ_LEAF_VERSION, script: pqScript },
@@ -1678,10 +1682,31 @@ function enforceBip361SendPolicy(destAddress, opts = {}) {
   const phase = String(opts.phase || 'PHASE_A').toUpperCase();
   const network = opts.network || 'bip360-simnet';
   const bip360MainnetActive = Boolean(opts.bip360MainnetActive);
+  const expectedHrp = hrpForNetwork(network);
+  const isMainnet = expectedHrp === 'bc';
 
   const cls = classifyBtcAddress(destAddress);
+
+  // Reject future / unactivated SegWit witness versions (v3..v16) — anyone-can-spend on current Bitcoin consensus
+  if (/^SEGWIT_V/i.test(cls.type)) {
+    throw new Error(
+      `ERR_UNSUPPORTED_WITNESS_VERSION: Refusing spend to unactivated witness version ${cls.type} (${destAddress}).`
+    );
+  }
+
+  // Enforce strict network match BEFORE any witness-type allowance (blocks tb1z/bcrt1z on mainnet & bc1* on testnet)
+  if (isMainnet && cls.hrp && cls.hrp !== 'bc') {
+    throw new Error(`Network mismatch: mainnet wallet cannot send to '${cls.hrp}' address (${destAddress})`);
+  }
+  if (!isMainnet && cls.hrp === 'bc') {
+    throw new Error(`Network mismatch: ${network} wallet cannot send to mainnet 'bc' address (${destAddress})`);
+  }
+  if (!isMainnet && expectedHrp === 'tb' && cls.hrp && cls.hrp !== 'tb') {
+    throw new Error(`Network mismatch: ${network} wallet cannot send to '${cls.hrp}' address (${destAddress})`);
+  }
+
   if (cls.type === 'P2MR') {
-    if (cls.hrp === 'bc' && !bip360MainnetActive) {
+    if ((isMainnet || cls.hrp === 'bc') && !bip360MainnetActive) {
       throw new Error(
         'ERR_BIP360_MAINNET_NOT_ACTIVATED: Mainnet bc1z P2MR outputs are locked until soft-fork activation.'
       );
@@ -1698,12 +1723,6 @@ function enforceBip361SendPolicy(destAddress, opts = {}) {
     throw new Error(
       `BIP 361 (${phase}): Sending to legacy P2PKH (${destAddress}) is sunset; use fresh P2WSH/P2WPKH or simnet BIP 360 P2MR (bcrt1z).`
     );
-  }
-  if (network === 'mainnet' && cls.hrp && cls.hrp !== 'bc') {
-    throw new Error(`Network mismatch: mainnet wallet cannot send to '${cls.hrp}' address`);
-  }
-  if (network !== 'mainnet' && cls.hrp === 'bc') {
-    throw new Error(`Network mismatch: ${network} wallet cannot send to mainnet 'bc' address`);
   }
   return { allowed: true, phase, classification: cls };
 }
@@ -2752,6 +2771,69 @@ function parseUnsignedRawTx(rawBytes) {
   const locktime = readU32le(rawBytes, off);
   return { version, inputs, outputs, locktime };
 }
+function parseRawTx(rawInput) {
+  const rawBytes = rawInput instanceof Uint8Array ? rawInput : hexToBytes(rawInput);
+  if (rawBytes.length < 10) throw new Error('Invalid raw transaction length');
+  let off = 0;
+  const version = readU32le(rawBytes, off);
+  off += 4;
+  let isSegwit = false;
+  if (rawBytes[off] === 0x00 && rawBytes[off + 1] === 0x01) {
+    isSegwit = true;
+    off += 2;
+  }
+  const inCount = readVarInt(rawBytes, off);
+  off += inCount.size;
+  if (inCount.value === 0) throw new Error('Raw transaction has zero inputs');
+  const inputs = [];
+  for (let i = 0; i < inCount.value; i++) {
+    const txidHex = bytesToHex(reverseBytes(rawBytes.subarray(off, off + 32)));
+    off += 32;
+    const vout = readU32le(rawBytes, off);
+    off += 4;
+    const sLen = readVarInt(rawBytes, off);
+    off += sLen.size;
+    const scriptSig = rawBytes.subarray(off, off + sLen.value);
+    off += sLen.value;
+    const sequence = readU32le(rawBytes, off);
+    off += 4;
+    inputs.push({ txidHex, vout, scriptSig, sequence });
+  }
+  const outCount = readVarInt(rawBytes, off);
+  off += outCount.size;
+  if (outCount.value === 0) throw new Error('Raw transaction has zero outputs');
+  const outputs = [];
+  for (let i = 0; i < outCount.value; i++) {
+    const valueSats = readU64le(rawBytes, off);
+    off += 8;
+    const spkLen = readVarInt(rawBytes, off);
+    off += spkLen.size;
+    const scriptPubKey = rawBytes.subarray(off, off + spkLen.value);
+    off += spkLen.value;
+    outputs.push({ valueSats, scriptPubKey });
+  }
+  if (isSegwit) {
+    for (let i = 0; i < inputs.length; i++) {
+      const itemCount = readVarInt(rawBytes, off);
+      off += itemCount.size;
+      const witness = [];
+      for (let w = 0; w < itemCount.value; w++) {
+        const wLen = readVarInt(rawBytes, off);
+        off += wLen.size;
+        witness.push(rawBytes.subarray(off, off + wLen.value));
+        off += wLen.value;
+      }
+      inputs[i].witness = witness;
+    }
+  }
+  if (off + 4 !== rawBytes.length) {
+    throw new Error(`Invalid raw transaction trailing bytes (${rawBytes.length - (off + 4)})`);
+  }
+  const locktime = readU32le(rawBytes, off);
+  const txObj = { version, isSegwit, inputs, outputs, locktime };
+  txObj.txidHex = computeTxidHex(txObj);
+  return txObj;
+}
 function computeTxidHex(txObj) {
   const nonWitness = serializeRawTx({ ...txObj, includeWitness: false });
   return bytesToHex(reverseBytes(dsha256(nonWitness)));
@@ -2949,7 +3031,15 @@ function createSegwitPsbt({ version = 2, inputs, outputs, locktime = 0 }) {
         ? inp.scriptPubKey
         : hexToBytes(inp.scriptPubKeyHex || bytesToHex(addressToScriptPubKey(inp.address)));
     const witnessUtxo = concatBytes([u64le(inp.valueSats), encodeVarInt(spk.length), spk]);
-    const kvs = [[new Uint8Array([0x01]), witnessUtxo]];
+    const kvs = [];
+    if (inp.nonWitnessUtxo || inp.nonWitnessUtxoHex) {
+      const prevTxBytes =
+        inp.nonWitnessUtxo instanceof Uint8Array
+          ? inp.nonWitnessUtxo
+          : hexToBytes(inp.nonWitnessUtxoHex);
+      kvs.push([new Uint8Array([0x00]), prevTxBytes]);
+    }
+    kvs.push([new Uint8Array([0x01]), witnessUtxo]);
     if (inp.witnessScript || inp.witnessScriptHex) {
       const ws =
         inp.witnessScript instanceof Uint8Array
@@ -3025,7 +3115,63 @@ function serializeParsedPsbt({ globalEntries, inputMaps, outputMaps }) {
 function p2pkhScriptCodeFromHash160(hash20) {
   return concatBytes([new Uint8Array([0x76, 0xa9, 0x14]), hash20, new Uint8Array([0x88, 0xac])]);
 }
-function signSegwitPsbt(psbtInput, keyEntries) {
+
+function verifyPsbtInputPrevTx(inp, entries, inputIdx, { requireNonWitnessUtxo = false } = {}) {
+  const nonWitEntry = entries.find(([k]) => k[0] === 0x00 && k.length === 1);
+  const wUtxo = entries.find(([k]) => k[0] === 0x01 && k.length === 1);
+  if (!wUtxo && !nonWitEntry) {
+    throw new Error(`PSBT input[${inputIdx}] missing PSBT_IN_WITNESS_UTXO and PSBT_IN_NON_WITNESS_UTXO`);
+  }
+  let valueSats;
+  let spk;
+  if (wUtxo) {
+    valueSats = readU64le(wUtxo[1], 0);
+    const spkLen = readVarInt(wUtxo[1], 8);
+    spk = wUtxo[1].subarray(8 + spkLen.size, 8 + spkLen.size + spkLen.value);
+  }
+  let prevTxVerified = false;
+  if (nonWitEntry) {
+    const prevTx = parseRawTx(nonWitEntry[1]);
+    if (prevTx.txidHex.toLowerCase() !== String(inp.txidHex || '').toLowerCase()) {
+      throw new Error(
+        `ERR_PREVTX_TXID_MISMATCH: PSBT input[${inputIdx}] full previous tx hash ${prevTx.txidHex} does not match input txid ${inp.txidHex}`
+      );
+    }
+    if (inp.vout < 0 || inp.vout >= prevTx.outputs.length) {
+      throw new Error(
+        `ERR_PREVTX_VOUT_OUT_OF_RANGE: PSBT input[${inputIdx}] vout ${inp.vout} out of range for previous tx`
+      );
+    }
+    const prevOut = prevTx.outputs[inp.vout];
+    if (wUtxo) {
+      if (Number(prevOut.valueSats) !== Number(valueSats)) {
+        throw new Error(
+          `ERR_HIDDEN_FEE_SPOOF: PSBT input[${inputIdx}] witnessUtxo claims ${valueSats} sats, but verified previous tx output has ${prevOut.valueSats} sats`
+        );
+      }
+      if (bytesToHex(prevOut.scriptPubKey).toLowerCase() !== bytesToHex(spk).toLowerCase()) {
+        throw new Error(
+          `ERR_PREVTX_SCRIPT_MISMATCH: PSBT input[${inputIdx}] witnessUtxo scriptPubKey does not match previous tx output`
+        );
+      }
+    } else {
+      valueSats = prevOut.valueSats;
+      spk = prevOut.scriptPubKey;
+    }
+    prevTxVerified = true;
+  } else if (requireNonWitnessUtxo) {
+    throw new Error(
+      `ERR_MISSING_NON_WITNESS_UTXO: PSBT input[${inputIdx}] is missing full previous transaction (PSBT_IN_NON_WITNESS_UTXO). Offline signing requires full prevtx for every SegWit input to prevent hidden-fee spoofing.`
+    );
+  }
+  return {
+    valueSats,
+    spk,
+    spkHex: bytesToHex(spk).toLowerCase(),
+    prevTxVerified,
+  };
+}
+function signSegwitPsbt(psbtInput, keyEntries, opts = {}) {
   const parsed = parseSegwitPsbt(psbtInput);
   const keyList = Array.isArray(keyEntries) ? keyEntries : Object.values(keyEntries);
   const bySpkHex = new Map();
@@ -3038,12 +3184,9 @@ function signSegwitPsbt(psbtInput, keyEntries) {
 
   for (let i = 0; i < parsed.tx.inputs.length; i++) {
     const entries = parsed.inputMaps[i];
-    const wUtxo = entries.find(([k]) => k[0] === 0x01 && k.length === 1);
-    if (!wUtxo) throw new Error(`PSBT input[${i}] missing PSBT_IN_WITNESS_UTXO`);
-    const valueSats = readU64le(wUtxo[1], 0);
-    const spkLen = readVarInt(wUtxo[1], 8);
-    const spk = wUtxo[1].subarray(8 + spkLen.size, 8 + spkLen.size + spkLen.value);
-    const spkHex = bytesToHex(spk).toLowerCase();
+    const { valueSats, spk, spkHex } = verifyPsbtInputPrevTx(parsed.tx.inputs[i], entries, i, {
+      requireNonWitnessUtxo: Boolean(opts.requireNonWitnessUtxo),
+    });
 
     const matchedKey = bySpkHex.get(spkHex);
     if (!matchedKey) {
@@ -3188,7 +3331,10 @@ function readWitnessStackFromFinalized(encodedWitness) {
   }
   return items;
 }
-function inspectSegwitPsbt(psbtInput, { network = 'mainnet', knownKeys = [] } = {}) {
+function inspectSegwitPsbt(
+  psbtInput,
+  { network = 'mainnet', knownKeys = [], requireNonWitnessUtxo = false } = {}
+) {
   const parsed = parseSegwitPsbt(psbtInput);
   const keyList = keyEntries(knownKeys);
   const bySpkHex = new Map();
@@ -3199,16 +3345,15 @@ function inspectSegwitPsbt(psbtInput, { network = 'mainnet', knownKeys = [] } = 
 
   let totalInputSats = 0;
   let signedCount = 0;
+  let allPrevTxVerified = true;
   const inputs = [];
   for (let i = 0; i < parsed.tx.inputs.length; i++) {
     const inp = parsed.tx.inputs[i];
     const entries = parsed.inputMaps[i];
-    const wUtxo = entries.find(([k]) => k[0] === 0x01 && k.length === 1);
-    if (!wUtxo) throw new Error(`PSBT input[${i}] missing PSBT_IN_WITNESS_UTXO`);
-    const valueSats = readU64le(wUtxo[1], 0);
-    const spkLen = readVarInt(wUtxo[1], 8);
-    const spk = wUtxo[1].subarray(8 + spkLen.size, 8 + spkLen.size + spkLen.value);
-    const spkHex = bytesToHex(spk).toLowerCase();
+    const { valueSats, spk, spkHex, prevTxVerified } = verifyPsbtInputPrevTx(inp, entries, i, {
+      requireNonWitnessUtxo,
+    });
+    if (!prevTxVerified) allPrevTxVerified = false;
     const match = bySpkHex.get(spkHex) || null;
     const hasPartialSig = entries.some(([k]) => k[0] === 0x02 && k.length === 34);
     const hasFinalWitness = entries.some(([k]) => k[0] === 0x08 && k.length === 1);
@@ -3229,6 +3374,7 @@ function inspectSegwitPsbt(psbtInput, { network = 'mainnet', knownKeys = [] } = 
       address: scriptPubKeyToAddress(spk, network),
       scriptType: classifySpkType(spk),
       scriptPubKeyHex: spkHex,
+      prevTxVerified,
       hasPartialSig,
       hasFinalWitness,
       signed,
@@ -3281,6 +3427,7 @@ function inspectSegwitPsbt(psbtInput, { network = 'mainnet', knownKeys = [] } = 
     feeRateSatVb,
     signedCount,
     allSigned: signedCount === inputs.length && inputs.length > 0,
+    allPrevTxVerified: allPrevTxVerified && inputs.length > 0,
   };
 }
 function finalizeAndVerifySignedPsbt(signedPsbtInput, { network = 'mainnet' } = {}) {
@@ -3493,6 +3640,7 @@ function buildUnsignedBtcPsbt({
   bip360MainnetActive = false,
   opReturnMemo = '',
   masterFingerprintHex = '',
+  prevTxHexByTxid = null,
 }) {
   // Step 1: BIP-361 & BIP-360 mainnet safety guard BEFORE building PSBT
   const policy = enforceBip361SendPolicy(toAddress, {
@@ -3659,6 +3807,11 @@ function buildUnsignedBtcPsbt({
   const psbtInputs = chosen.map((u) => {
     const key = keyMapByAddr.get(u.address);
     const isP2wsh = u.address === key.p2wshAddress || u.scriptType === 'P2WSH';
+    const prevHex =
+      u.nonWitnessUtxoHex ||
+      u.rawTxHex ||
+      (prevTxHexByTxid && typeof prevTxHexByTxid === 'object' ? prevTxHexByTxid[u.txid] : '') ||
+      '';
     return {
       txidHex: u.txid,
       vout: Number(u.vout),
@@ -3666,6 +3819,8 @@ function buildUnsignedBtcPsbt({
       address: u.address,
       scriptPubKeyHex: isP2wsh ? key.p2wshScriptPubKeyHex : key.p2wpkhScriptPubKeyHex,
       witnessScript: isP2wsh ? key.p2wshWitnessScript : undefined,
+      nonWitnessUtxo: u.nonWitnessUtxo instanceof Uint8Array ? u.nonWitnessUtxo : undefined,
+      nonWitnessUtxoHex: prevHex || undefined,
       pubCompressed: key.pubCompressed,
       masterFingerprintHex: masterFingerprintHex || key.masterFingerprintHex || '',
       path: key.path,
@@ -3741,7 +3896,7 @@ function buildP2mrScriptSpendWitness(initialStackItems = [], leafScriptInput, co
   return [...stack, leafScript, controlBlock];
 }
 
-    return { dsha256, reverseBytes, u32le, u64le, readU32le, readU64le, encodeVarInt, readVarInt, base58CheckDecode, addressToScriptPubKey, serializeRawTx, parseUnsignedRawTx, computeTxidHex, computeSegwitV0Sighash, scriptPubKeyToAddress, decodePsbtInput, createSegwitPsbt, parseSegwitPsbt, serializeParsedPsbt, signSegwitPsbt, finalizeSegwitPsbt, inspectSegwitPsbt, finalizeAndVerifySignedPsbt, bytesToBase64, base64ToBytes, estimateSegwitTxVbytes, buildOpReturnScript, MIN_SHARD_CHANGE_SATS, buildUnsignedBtcPsbt, buildAndSignBtcTransaction, buildP2mrScriptSpendWitness };
+    return { dsha256, reverseBytes, u32le, u64le, readU32le, readU64le, encodeVarInt, readVarInt, base58CheckDecode, addressToScriptPubKey, serializeRawTx, parseUnsignedRawTx, parseRawTx, computeTxidHex, computeSegwitV0Sighash, scriptPubKeyToAddress, decodePsbtInput, createSegwitPsbt, parseSegwitPsbt, serializeParsedPsbt, signSegwitPsbt, finalizeSegwitPsbt, inspectSegwitPsbt, finalizeAndVerifySignedPsbt, bytesToBase64, base64ToBytes, estimateSegwitTxVbytes, buildOpReturnScript, MIN_SHARD_CHANGE_SATS, buildUnsignedBtcPsbt, buildAndSignBtcTransaction, buildP2mrScriptSpendWitness };
   })();
 
   __mods["slh_dsa_128s.js"] = (function () {
@@ -4369,16 +4524,42 @@ const SEED48_DOMAIN_PREFIX = 'QT-SHRINCS-SEED48-V1';
 const RANDOMIZER_DOMAIN_PREFIX = 'QT-SHRINCS-RAND-V1';
 const WOTSC_DOMAIN_PREFIX = 'QT-SHRINCS-WOTSC-V1';
 
-function toBytes(input, label = 'input') {
+function toKeyBytes(input, label = 'input') {
   if (input instanceof Uint8Array) return input;
   if (typeof input === 'string') {
     const clean = input.trim();
     if (/^(0x)?[0-9a-fA-F]+$/.test(clean) && clean.replace(/^0x/, '').length % 2 === 0) {
       return hexToBytes(clean);
     }
-    return utf8ToBytes(clean);
+    throw new Error(`Invalid ${label}: expected Uint8Array or hex string`);
   }
-  throw new Error(`Invalid ${label}: expected Uint8Array or string`);
+  throw new Error(`Invalid ${label}: expected Uint8Array or hex string`);
+}
+
+function toMessageBytes(input, label = 'message') {
+  if (input instanceof Uint8Array) return input;
+  if (typeof input === 'string') {
+    // Never auto-guess raw hex for plain UTF-8 strings (e.g. "deadbeef" stays UTF-8 unless explicitly Uint8Array).
+    return utf8ToBytes(input);
+  }
+  throw new Error(`Invalid ${label}: expected Uint8Array or UTF-8 string`);
+}
+
+function hasSubsliceOverlap(a, b, windowLen = 8) {
+  if (!a || !b || a.length < windowLen || b.length < windowLen) return false;
+  for (let i = 0; i <= a.length - windowLen; i++) {
+    for (let j = 0; j <= b.length - windowLen; j++) {
+      let match = true;
+      for (let k = 0; k < windowLen; k++) {
+        if (a[i + k] !== b[j + k]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return true;
+    }
+  }
+  return false;
 }
 
 function bytesEqual(a, b) {
@@ -4392,12 +4573,11 @@ function bytesEqual(a, b) {
  * Derive a domain-separated 48-byte PQ key triple (skSeed || skPrf || pkSeed)
  * per keyIndex and per fixed pruning/parameter setting.
  *
- * Guarantees:
- * - Distinct public seed (pkSeed) and independent secret seeds (skSeed, skPrf) per key.
- * - Changing `pruningMode` or `setting` derives a completely independent 48-byte triple.
+ * Uses explicit uint32 length prefixes for `setting` and `pruningMode` to prevent
+ * delimiter-collision ambiguity (e.g. ("A|B","C") vs ("A","B|C")).
  */
 function deriveShrincsKeySeed48(masterSeedInput, opts = {}) {
-  const masterSeed = toBytes(masterSeedInput, 'masterSeed');
+  const masterSeed = toKeyBytes(masterSeedInput, 'masterSeed');
   if (masterSeed.length < 32) {
     throw new Error('masterSeed must be at least 32 bytes');
   }
@@ -4411,12 +4591,20 @@ function deriveShrincsKeySeed48(masterSeedInput, opts = {}) {
     throw new Error('setting and pruningMode must be non-empty strings');
   }
 
-  const tagBase = utf8ToBytes(`${SEED48_DOMAIN_PREFIX}|${setting}|${pruningMode}|`);
-  const idxBytes = u32be(keyIndex);
+  const settingBytes = utf8ToBytes(setting);
+  const pruningBytes = utf8ToBytes(pruningMode);
+  const domainHeader = concatBytes([
+    utf8ToBytes(SEED48_DOMAIN_PREFIX),
+    u32be(settingBytes.length),
+    settingBytes,
+    u32be(pruningBytes.length),
+    pruningBytes,
+    u32be(keyIndex),
+  ]);
 
-  const skSeed = sha256(concatBytes([tagBase, idxBytes, utf8ToBytes('|SK_SEED|'), masterSeed])).subarray(0, 16);
-  const skPrf = sha256(concatBytes([tagBase, idxBytes, utf8ToBytes('|SK_PRF|'), masterSeed])).subarray(0, 16);
-  const pkSeed = sha256(concatBytes([tagBase, idxBytes, utf8ToBytes('|PK_SEED|'), masterSeed])).subarray(0, 16);
+  const skSeed = sha256(concatBytes([domainHeader, new Uint8Array([0x01]), masterSeed])).subarray(0, 16);
+  const skPrf = sha256(concatBytes([domainHeader, new Uint8Array([0x02]), masterSeed])).subarray(0, 16);
+  const pkSeed = sha256(concatBytes([domainHeader, new Uint8Array([0x03]), masterSeed])).subarray(0, 16);
   const seed48 = concatBytes([skSeed, skPrf, pkSeed]);
 
   return {
@@ -4447,9 +4635,9 @@ function deriveShrincsRandomizer({
   context = 'SHRINCS-STATELESS-SIGN',
   statePosition = null,
 }) {
-  const skPrfBytes = toBytes(skPrf, 'skPrf');
-  const pkSeedBytes = toBytes(pkSeed, 'pkSeed');
-  const msgBytes = toBytes(message, 'message');
+  const skPrfBytes = toKeyBytes(skPrf, 'skPrf');
+  const pkSeedBytes = toKeyBytes(pkSeed, 'pkSeed');
+  const msgBytes = toMessageBytes(message, 'message');
   const ctxBytes = utf8ToBytes(String(context || ''));
 
   if (skPrfBytes.length !== 16) throw new Error('skPrf must be 16 bytes');
@@ -4502,13 +4690,15 @@ function wotsCHash(pkSeedBytes, adrsBytes, msgBytes, counter) {
 }
 
 /**
- * WOTS+C signer grinding: MUST always return the strictly lowest valid counter >= 0
- * whose base-16 digit sum equals targetSum (default 240 for len=32, w=16).
+ * Interim research helper for WOTS+C lowest-valid-counter grinding.
+ * NOTE: Draft SHRINCS PR #2407 uses WOTS+C with a 16-bit counter in stateful mode only
+ * (not stateless mode) with draft-specific tweakable hashes; this helper is NOT wire-compatible
+ * with PR #2407 and is provided solely as a minimal-counter grinding reference utility.
  */
 function findLowestWotsCCounter(pkSeedInput, adrsInput, msgInput, opts = {}) {
-  const pkSeed = toBytes(pkSeedInput, 'pkSeed');
-  const adrs = toBytes(adrsInput, 'adrs');
-  const msg = toBytes(msgInput, 'msg');
+  const pkSeed = toKeyBytes(pkSeedInput, 'pkSeed');
+  const adrs = toKeyBytes(adrsInput, 'adrs');
+  const msg = toMessageBytes(msgInput, 'msg');
   const len = Number(opts.len ?? 32);
   const targetSum = Number(opts.targetSum ?? Math.floor((len * 15) / 2));
   const maxCounter = Number(opts.maxCounter ?? 1 << 18);
@@ -4539,9 +4729,9 @@ function findLowestWotsCCounter(pkSeedInput, adrsInput, msgInput, opts = {}) {
  * - When `requireMinimal: true` (for signer-side self-audit), rejects non-minimal counters.
  */
 function verifyWotsCCounter(pkSeedInput, adrsInput, msgInput, counter, opts = {}) {
-  const pkSeed = toBytes(pkSeedInput, 'pkSeed');
-  const adrs = toBytes(adrsInput, 'adrs');
-  const msg = toBytes(msgInput, 'msg');
+  const pkSeed = toKeyBytes(pkSeedInput, 'pkSeed');
+  const adrs = toKeyBytes(adrsInput, 'adrs');
+  const msg = toMessageBytes(msgInput, 'msg');
   const len = Number(opts.len ?? 32);
   const targetSum = Number(opts.targetSum ?? Math.floor((len * 15) / 2));
 
@@ -4639,6 +4829,16 @@ function verifyOfflineP2mrTree({
   const rebuiltTree = buildDefaultWalletP2mrTree(slhPk32, btcFallbackPub33);
   const rebuiltAddr = encodeP2mrAddress(rebuiltTree.root32, network);
   const errors = [];
+  const hasHostClaim = Boolean(
+    String(hostClaimedRootHex || '').trim() ||
+    String(hostClaimedAddress || '').trim() ||
+    Array.isArray(hostClaimedLeaves)
+  );
+  if (!hasHostClaim) {
+    errors.push(
+      'NO_HOST_CLAIM_PROVIDED: Rebuilt tree locally, but no host-claimed root, address, or leaves were supplied to verify.'
+    );
+  }
 
   if (hostClaimedRootHex) {
     const cleanHost = String(hostClaimedRootHex).trim().replace(/^0x/i, '').toLowerCase();
@@ -4707,24 +4907,36 @@ function assertHybridKeyIsolation({
   pqSkSeed16,
   pqSkPrf16,
   pqRandomizer16,
+  previousClassicalNonces = [],
+  previousPqRandomizers = [],
 }) {
-  const cPriv = toBytes(classicalPriv32, 'classicalPriv32');
-  const cNonce = toBytes(classicalNonce32, 'classicalNonce32');
-  const pSeed = toBytes(pqSkSeed16, 'pqSkSeed16');
-  const pPrf = toBytes(pqSkPrf16, 'pqSkPrf16');
-  const pRand = toBytes(pqRandomizer16, 'pqRandomizer16');
+  const cPriv = toKeyBytes(classicalPriv32, 'classicalPriv32');
+  const cNonce = toKeyBytes(classicalNonce32, 'classicalNonce32');
+  const pSeed = toKeyBytes(pqSkSeed16, 'pqSkSeed16');
+  const pPrf = toKeyBytes(pqSkPrf16, 'pqSkPrf16');
+  const pRand = toKeyBytes(pqRandomizer16, 'pqRandomizer16');
 
-  if (bytesEqual(cPriv.subarray(0, 16), pSeed) || bytesEqual(cPriv.subarray(16, 32), pSeed)) {
+  if (hasSubsliceOverlap(cPriv, pSeed, 8)) {
     throw new Error('HYBRID_ISOLATION_VIOLATION: Classical private key overlaps PQ skSeed');
   }
-  if (bytesEqual(cPriv.subarray(0, 16), pPrf) || bytesEqual(cPriv.subarray(16, 32), pPrf)) {
+  if (hasSubsliceOverlap(cPriv, pPrf, 8)) {
     throw new Error('HYBRID_ISOLATION_VIOLATION: Classical private key overlaps PQ skPrf');
   }
-  if (bytesEqual(cNonce.subarray(0, 16), pRand) || bytesEqual(cNonce.subarray(16, 32), pRand)) {
+  if (hasSubsliceOverlap(cNonce, pRand, 8)) {
     throw new Error('HYBRID_ISOLATION_VIOLATION: Classical nonce overlaps PQ randomizer');
   }
-  if (bytesEqual(pSeed, pPrf)) {
+  if (hasSubsliceOverlap(pSeed, pPrf, 8)) {
     throw new Error('HYBRID_ISOLATION_VIOLATION: PQ skSeed and skPrf must be independent');
+  }
+  for (const prev of previousClassicalNonces || []) {
+    if (bytesEqual(cNonce, toKeyBytes(prev, 'previousClassicalNonce'))) {
+      throw new Error('HYBRID_ISOLATION_VIOLATION: Classical signing nonce reused');
+    }
+  }
+  for (const prev of previousPqRandomizers || []) {
+    if (bytesEqual(pRand, toKeyBytes(prev, 'previousPqRandomizer'))) {
+      throw new Error('HYBRID_ISOLATION_VIOLATION: PQ signing randomizer reused');
+    }
   }
   return { isolated: true };
 }
@@ -5511,13 +5723,33 @@ window.__QT_AIRGAP_CRYPTO__ = Object.assign({}, __mods["sha256.js"], __mods["bip
     }
   });
 
+  function assertPsbtOutputsPolicySafe(info) {
+    for (let i = 0; i < (info.outputs || []).length; i++) {
+      const out = info.outputs[i];
+      if (out.scriptType === 'OP_RETURN') continue;
+      if (!out.address || String(out.address).startsWith('UNKNOWN_SCRIPT')) {
+        throw new Error('Refusing output #' + out.index + ': unrecognized scriptPubKey.');
+      }
+      C.enforceBip361SendPolicy(out.address, {
+        phase: 'PHASE_A',
+        network: activeNetwork,
+        bip360MainnetActive: false,
+      });
+    }
+  }
+
   $('inspect-psbt-btn').addEventListener('click', function () {
     clearStatus();
     $('psbt-signed-box').classList.add('hidden');
     $('sign-psbt-btn').disabled = true;
     try {
       const raw = $('psbt-text-input').value.trim();
-      const info = C.inspectSegwitPsbt(raw, { network: activeNetwork, knownKeys: activeAllKeys });
+      const info = C.inspectSegwitPsbt(raw, {
+        network: activeNetwork,
+        knownKeys: activeAllKeys,
+        requireNonWitnessUtxo: true,
+      });
+      assertPsbtOutputsPolicySafe(info);
       activeUnsignedPsbt = raw;
 
       const feePct = info.totalInputSats > 0 ? (info.feeSats / info.totalInputSats) * 100 : 0;
@@ -5598,7 +5830,15 @@ window.__QT_AIRGAP_CRYPTO__ = Object.assign({}, __mods["sha256.js"], __mods["bip
   $('sign-psbt-btn').addEventListener('click', function () {
     try {
       if (!activeUnsignedPsbt) throw new Error('Inspect a PSBT first');
-      const signedBytes = C.signSegwitPsbt(activeUnsignedPsbt, activeAllKeys);
+      const recheck = C.inspectSegwitPsbt(activeUnsignedPsbt, {
+        network: activeNetwork,
+        knownKeys: activeAllKeys,
+        requireNonWitnessUtxo: true,
+      });
+      assertPsbtOutputsPolicySafe(recheck);
+      const signedBytes = C.signSegwitPsbt(activeUnsignedPsbt, activeAllKeys, {
+        requireNonWitnessUtxo: true,
+      });
       const signedB64 = C.bytesToBase64(signedBytes);
       const verified = C.finalizeAndVerifySignedPsbt(signedB64, { network: activeNetwork });
       lastSignedPsbtB64 = signedB64;

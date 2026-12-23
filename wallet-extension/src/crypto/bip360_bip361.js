@@ -205,16 +205,20 @@ export function buildP2mrScriptTree(leavesInput) {
   };
 }
 
-export function buildDefaultWalletP2mrTree(slhPk32, btcFallbackPub33) {
+export function buildDefaultWalletP2mrTree(slhPk32, btcFallbackPub33Or32) {
   const slhPk = slhPk32 instanceof Uint8Array ? slhPk32 : hexToBytes(slhPk32);
-  const btcPub = btcFallbackPub33 instanceof Uint8Array ? btcFallbackPub33 : hexToBytes(btcFallbackPub33);
+  const btcPubRaw = btcFallbackPub33Or32 instanceof Uint8Array ? btcFallbackPub33Or32 : hexToBytes(btcFallbackPub33Or32);
   if (slhPk.length !== 32) throw new Error('Expected 32-byte SLH-DSA public key for PQ P2MR leaf');
-  if (btcPub.length !== 33) throw new Error('Expected 33-byte compressed pubkey for fallback P2MR leaf');
+  if (btcPubRaw.length !== 33 && btcPubRaw.length !== 32) {
+    throw new Error('Expected 32-byte x-only or 33-byte compressed pubkey for BIP-342 fallback P2MR leaf');
+  }
+  // BIP 342 Tapscript requires a 32-byte x-only pubkey (33-byte keys are unknown key types that succeed trivially).
+  const btcXOnly32 = btcPubRaw.length === 33 ? btcPubRaw.subarray(1, 33) : btcPubRaw;
 
-  // Experimental simnet PQ script leaf: <32B SLH-DSA pubkey> <0xb8 experimental OP_CHECKSIG_SLHDSA>
+  // Experimental simnet-only PQ placeholder leaf (NOT for mainnet: leaf version 0xc2 & opcode 0xb8 are unactivated draft placeholders).
   const pqScript = concatBytes([new Uint8Array([32]), slhPk, new Uint8Array([0xb8])]);
-  // Classical Tapscript fallback leaf: <33B compressed pubkey> OP_CHECKSIG (0xac)
-  const tapscriptFallback = concatBytes([new Uint8Array([33]), btcPub, new Uint8Array([0xac])]);
+  // BIP 342 Tapscript fallback leaf: <32B x-only pubkey> OP_CHECKSIG (0xac)
+  const tapscriptFallback = concatBytes([new Uint8Array([32]), btcXOnly32, new Uint8Array([0xac])]);
 
   return buildP2mrScriptTree([
     { label: 'PQ_SLHDSA_128S_LEAF', leafVersion: BIP360_PQ_LEAF_VERSION, script: pqScript },
@@ -552,10 +556,31 @@ export function enforceBip361SendPolicy(destAddress, opts = {}) {
   const phase = String(opts.phase || 'PHASE_A').toUpperCase();
   const network = opts.network || 'bip360-simnet';
   const bip360MainnetActive = Boolean(opts.bip360MainnetActive);
+  const expectedHrp = hrpForNetwork(network);
+  const isMainnet = expectedHrp === 'bc';
 
   const cls = classifyBtcAddress(destAddress);
+
+  // Reject future / unactivated SegWit witness versions (v3..v16) — anyone-can-spend on current Bitcoin consensus
+  if (/^SEGWIT_V/i.test(cls.type)) {
+    throw new Error(
+      `ERR_UNSUPPORTED_WITNESS_VERSION: Refusing spend to unactivated witness version ${cls.type} (${destAddress}).`
+    );
+  }
+
+  // Enforce strict network match BEFORE any witness-type allowance (blocks tb1z/bcrt1z on mainnet & bc1* on testnet)
+  if (isMainnet && cls.hrp && cls.hrp !== 'bc') {
+    throw new Error(`Network mismatch: mainnet wallet cannot send to '${cls.hrp}' address (${destAddress})`);
+  }
+  if (!isMainnet && cls.hrp === 'bc') {
+    throw new Error(`Network mismatch: ${network} wallet cannot send to mainnet 'bc' address (${destAddress})`);
+  }
+  if (!isMainnet && expectedHrp === 'tb' && cls.hrp && cls.hrp !== 'tb') {
+    throw new Error(`Network mismatch: ${network} wallet cannot send to '${cls.hrp}' address (${destAddress})`);
+  }
+
   if (cls.type === 'P2MR') {
-    if (cls.hrp === 'bc' && !bip360MainnetActive) {
+    if ((isMainnet || cls.hrp === 'bc') && !bip360MainnetActive) {
       throw new Error(
         'ERR_BIP360_MAINNET_NOT_ACTIVATED: Mainnet bc1z P2MR outputs are locked until soft-fork activation.'
       );
@@ -572,12 +597,6 @@ export function enforceBip361SendPolicy(destAddress, opts = {}) {
     throw new Error(
       `BIP 361 (${phase}): Sending to legacy P2PKH (${destAddress}) is sunset; use fresh P2WSH/P2WPKH or simnet BIP 360 P2MR (bcrt1z).`
     );
-  }
-  if (network === 'mainnet' && cls.hrp && cls.hrp !== 'bc') {
-    throw new Error(`Network mismatch: mainnet wallet cannot send to '${cls.hrp}' address`);
-  }
-  if (network !== 'mainnet' && cls.hrp === 'bc') {
-    throw new Error(`Network mismatch: ${network} wallet cannot send to mainnet 'bc' address`);
   }
   return { allowed: true, phase, classification: cls };
 }

@@ -360,7 +360,7 @@ function buildHtml(cryptoBundleJs, qrVendorJs) {
         <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
           <div class="card-hdr">
             <h2 style="font-size:14px;">Full BIP-360 P2MR Script-Tree Verification (Never Trust Host Root)</h2>
-            <span class="pill pill-ok">Stateless SHRINCS Ready</span>
+            <span class="pill pill-ok">Local Tree Rebuild (No Host Root)</span>
           </div>
           <p class="muted" style="margin:0 0 8px;">Rebuilds ALL leaves (primary PQ leaf + backup fallback leaf) directly from your offline seed and rejects any host-chosen root mismatch.</p>
           <div class="kv" id="verify-p2mr-rebuilt-val">--</div>
@@ -847,13 +847,33 @@ ${safeCrypto}
     }
   });
 
+  function assertPsbtOutputsPolicySafe(info) {
+    for (let i = 0; i < (info.outputs || []).length; i++) {
+      const out = info.outputs[i];
+      if (out.scriptType === 'OP_RETURN') continue;
+      if (!out.address || String(out.address).startsWith('UNKNOWN_SCRIPT')) {
+        throw new Error('Refusing output #' + out.index + ': unrecognized scriptPubKey.');
+      }
+      C.enforceBip361SendPolicy(out.address, {
+        phase: 'PHASE_A',
+        network: activeNetwork,
+        bip360MainnetActive: false,
+      });
+    }
+  }
+
   $('inspect-psbt-btn').addEventListener('click', function () {
     clearStatus();
     $('psbt-signed-box').classList.add('hidden');
     $('sign-psbt-btn').disabled = true;
     try {
       const raw = $('psbt-text-input').value.trim();
-      const info = C.inspectSegwitPsbt(raw, { network: activeNetwork, knownKeys: activeAllKeys });
+      const info = C.inspectSegwitPsbt(raw, {
+        network: activeNetwork,
+        knownKeys: activeAllKeys,
+        requireNonWitnessUtxo: true,
+      });
+      assertPsbtOutputsPolicySafe(info);
       activeUnsignedPsbt = raw;
 
       const feePct = info.totalInputSats > 0 ? (info.feeSats / info.totalInputSats) * 100 : 0;
@@ -934,7 +954,15 @@ ${safeCrypto}
   $('sign-psbt-btn').addEventListener('click', function () {
     try {
       if (!activeUnsignedPsbt) throw new Error('Inspect a PSBT first');
-      const signedBytes = C.signSegwitPsbt(activeUnsignedPsbt, activeAllKeys);
+      const recheck = C.inspectSegwitPsbt(activeUnsignedPsbt, {
+        network: activeNetwork,
+        knownKeys: activeAllKeys,
+        requireNonWitnessUtxo: true,
+      });
+      assertPsbtOutputsPolicySafe(recheck);
+      const signedBytes = C.signSegwitPsbt(activeUnsignedPsbt, activeAllKeys, {
+        requireNonWitnessUtxo: true,
+      });
       const signedB64 = C.bytesToBase64(signedBytes);
       const verified = C.finalizeAndVerifySignedPsbt(signedB64, { network: activeNetwork });
       lastSignedPsbtB64 = signedB64;
@@ -995,7 +1023,7 @@ function main() {
     JSON.stringify(
       {
         filename: 'quantum-teleport-airgap-signer.html',
-        version: '0.2.8-airgap',
+        version: '0.2.11-airgap',
         sizeBytes: buf.length,
         sha256: sha,
         builtAt: new Date().toISOString(),

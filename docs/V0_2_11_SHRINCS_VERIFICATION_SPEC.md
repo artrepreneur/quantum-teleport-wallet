@@ -5,10 +5,10 @@
 **Repositories & Commits:**
 - Core repo: `/Library/WebServer/Documents/MachineLearning/trading/PKT-CASH/ETH/test-token/SHAMIRS/LSS-MPC-ECDSA` (`main` @ `f9d19eb`)
 - Public wallet repo: `https://github.com/artrepreneur/quantum-teleport-wallet` (`main` @ `c3ed08f`)
-- Packaged Chrome MV3 zip: `dist/quantum-teleport-wallet-v0.2.11-production.zip`
-  - SHA-256: `664d1014fac25afce668eba5499819477d97d49a394a756c445862ddc862dbcd`
-- Single-file zero-network offline HTML signer: `dist/quantum-teleport-airgap-signer.html`
-  - SHA-256: `ee76975092b0f6f78c73dbe5b3eab5ecb8ca610fd137327b3db5527b05f16fed`
+- Packaged Chrome MV3 zip: `dist/quantum-teleport-wallet-v0.2.11-production.zip` (deterministic build)
+  - SHA-256: `7ae6afe07ed574cedc63025b481a292a2f82b590d0daa23df996e9cf7c9db5e8`
+- Single-file zero-network offline HTML signer: `dist/quantum-teleport-airgap-signer.html` (`0.2.11-airgap`)
+  - SHA-256: `5526ae4284e4c263cd7d49d94607be246a0c4316c449073ff1251134c1f19bf5`
 
 ---
 
@@ -91,15 +91,20 @@ Verify every exported primitive and its security invariants:
 
 From `/Library/WebServer/Documents/MachineLearning/trading/PKT-CASH/ETH/test-token/SHAMIRS/LSS-MPC-ECDSA`:
 
+> **Prerequisite for clean clones:** `test/testBip360VectorsAndBtcWallet.mjs` and `test/testPqWalletExtension.mjs` invoke the compiled Rust CLI (`rust-crypto/target/release/quantum_teleport_crypto_cli`, which is git-ignored). In a fresh clone, build it first via:
+> ```bash
+> cargo build --release --manifest-path rust-crypto/Cargo.toml
+> ```
+
 ```bash
-# 1. Verify reproducible build & strict HTML/DOM/CSP checks
+# 1. Verify reproducible build & strict HTML/DOM/CSP checks (zip SHA-256 is deterministic)
 node scripts/build-airgap-signer.mjs
 node scripts/package-extension.mjs --production
 
 # 2. Verify SHA-256 of built artifacts
 shasum -a 256 dist/quantum-teleport-wallet-v0.2.11-production.zip dist/quantum-teleport-airgap-signer.html
 
-# 3. Run all 6 unit & E2E suites
+# 3. Run all 6 unit & E2E suites (including Claude adversarial audit regressions)
 node test/testShrincsV0211Checklist.mjs
 node test/testAirgapColdVault.mjs
 node test/testPhase1aEsploraAndHardening.mjs
@@ -107,6 +112,19 @@ node test/testPhase1cSwapAndPackaging.mjs
 node test/testBip360VectorsAndBtcWallet.mjs
 node test/testPqWalletExtension.mjs
 ```
+
+---
+
+## 3B. Independent Audit Remediation Log (2026-12-23)
+
+All findings from the first independent audit were patched and covered with automated regression tests in `test/testShrincsV0211Checklist.mjs` (Section B):
+- **Critical (Mainnet BIP-360 / cross-network / witness v3–v16 bypass):** Fixed `enforceBip361SendPolicy` (`bip360_bip361.js`) and `updateBtcSendPolicyBadge` (`popup.js`) to reject `SEGWIT_V3..V16`, check `hrpForNetwork(network)` before any P2MR allowance, and block `tb1z`/`bcrt1z`/`bc1z` on mainnet.
+- **High (Lock / Reset race during in-flight sync or broadcast):** Added monotonic `sessionGeneration` + `setSessionWalletIfCurrent` guards across `fetchChainSnapshot`, `broadcastAndRecordBtcTx`, `LSS_UI_SET_SETTINGS`, and `LSS_UI_SWEEP_TO_FRESH`.
+- **High (BIP-342 P2MR fallback leaf & receive label):** Fixed `SEGWIT_FALLBACK_LEAF` to use a 32-byte x-only pubkey (`<0x20><32B><0xac>`) and replaced `"Quantum-ready"` P2MR Receive copy with explicit simnet/regtest-only wording.
+- **Medium (Offline signer hidden-fee spoofing & output policy):** Added `PSBT_IN_NON_WITNESS_UTXO` (`0x00`) prevtx verification (`verifyPsbtInputPrevTx`) and `enforceBip361SendPolicy` enforcement in both Inspect and Sign flows of `build-airgap-signer.mjs`, plus Esplora `/tx/:txid/hex` prevtx attachment in `wallet_controller.js`.
+- **Medium (Bunker `P2WSH` restore gap):** Expanded full-scan `getWalletBtcAddressSet` to scan all 20 receive + 10 change `P2WSH` addresses (removed the index-5 cap).
+- **Medium (`pushTx` raw tx policy & prompt + dApp leaks):** Decoded and validated raw tx outputs with `parseRawTx` + `enforceBip361SendPolicy` in both `pushTx` (with decoded prompt) and `LSS_UI_SEND_BTC_L1`; gated `getBip360Info` behind connection check; introduced minimal `dappAccountView()` stripping `extPub`, raw public keys, HD list, and `p2mrLeaves`.
+- **Low (SHRINCS helpers, fee prompt, deterministic zip, labels):** Length-prefixed `setting`/`pruningMode` in `deriveShrincsKeySeed48`, removed hex auto-guessing on string messages, required at least one host claim in `verifyOfflineP2mrTree`, added sliding 8-byte overlap & nonce-reuse checks in `assertHybridKeyIsolation`, resolved live fee rate before dApp approval prompt, normalized zip mtimes for bit-for-bit reproducible archives, bumped `checksum.json` to `0.2.11-airgap`, and removed overstated SHRINCS labels.
 
 ---
 

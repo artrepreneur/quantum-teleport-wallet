@@ -264,14 +264,25 @@ function updateBtcSendPolicyBadge() {
   bgCall('LSS_UI_CLASSIFY_BTC_ADDRESS', { address: toVal })
     .then(({ classification }) => {
       if (!classification) return;
-      if (classification.type === 'P2TR' || classification.type === 'P2PK') {
+      const net = String(cachedSettings?.network || 'mainnet').toLowerCase();
+      const isMainnet = net === 'mainnet' || net === 'bitcoin' || net === 'bc';
+      if (/^SEGWIT_V/i.test(classification.type)) {
+        pill.textContent = `${classification.type} Blocked`;
+        pill.className = 'pill pill-danger';
+      } else if (isMainnet && classification.hrp && classification.hrp !== 'bc') {
+        pill.textContent = 'Wrong Network';
+        pill.className = 'pill pill-danger';
+      } else if (!isMainnet && classification.hrp === 'bc') {
+        pill.textContent = 'Mainnet Addr';
+        pill.className = 'pill pill-danger';
+      } else if (classification.type === 'P2TR' || classification.type === 'P2PK') {
         pill.textContent = `${classification.type} Blocked`;
         pill.className = 'pill pill-danger';
       } else if (classification.type === 'P2PKH') {
         const strict = String(cachedSettings?.bip361Phase || 'PHASE_A').toUpperCase() !== 'OFF';
         pill.textContent = strict ? 'Legacy Blocked' : 'Legacy Warning';
         pill.className = strict ? 'pill pill-danger' : 'pill pill-warn';
-      } else if (classification.type === 'P2MR' && classification.hrp === 'bc') {
+      } else if (classification.type === 'P2MR' && (isMainnet || classification.hrp === 'bc')) {
         pill.textContent = 'Mainnet bc1z Locked';
         pill.className = 'pill pill-danger';
       } else {
@@ -347,7 +358,7 @@ function renderReceiveView() {
       ? 'BIP-360 (bc1z) is NOT activated on Bitcoin Mainnet. QR and copy are locked to protect your funds.'
       : isLiveNet
         ? 'Experimental witness v2 address (test environment only; not for mainnet funds).'
-        : 'Quantum-ready witness v2 address (no Taproot key-path; Simnet / Regtest active).';
+        : 'Experimental BIP-360 P2MR witness v2 test address (Simnet / Regtest only — do not use for mainnet funds).';
     warn.classList.toggle('hidden', !isMainnetLockedP2mr);
     if (testnet4Note) testnet4Note.classList.add('hidden');
     freshBtn.classList.add('hidden');

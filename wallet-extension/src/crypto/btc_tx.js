@@ -201,6 +201,70 @@ export function parseUnsignedRawTx(rawBytes) {
   return { version, inputs, outputs, locktime };
 }
 
+export function parseRawTx(rawInput) {
+  const rawBytes = rawInput instanceof Uint8Array ? rawInput : hexToBytes(rawInput);
+  if (rawBytes.length < 10) throw new Error('Invalid raw transaction length');
+  let off = 0;
+  const version = readU32le(rawBytes, off);
+  off += 4;
+  let isSegwit = false;
+  if (rawBytes[off] === 0x00 && rawBytes[off + 1] === 0x01) {
+    isSegwit = true;
+    off += 2;
+  }
+  const inCount = readVarInt(rawBytes, off);
+  off += inCount.size;
+  if (inCount.value === 0) throw new Error('Raw transaction has zero inputs');
+  const inputs = [];
+  for (let i = 0; i < inCount.value; i++) {
+    const txidHex = bytesToHex(reverseBytes(rawBytes.subarray(off, off + 32)));
+    off += 32;
+    const vout = readU32le(rawBytes, off);
+    off += 4;
+    const sLen = readVarInt(rawBytes, off);
+    off += sLen.size;
+    const scriptSig = rawBytes.subarray(off, off + sLen.value);
+    off += sLen.value;
+    const sequence = readU32le(rawBytes, off);
+    off += 4;
+    inputs.push({ txidHex, vout, scriptSig, sequence });
+  }
+  const outCount = readVarInt(rawBytes, off);
+  off += outCount.size;
+  if (outCount.value === 0) throw new Error('Raw transaction has zero outputs');
+  const outputs = [];
+  for (let i = 0; i < outCount.value; i++) {
+    const valueSats = readU64le(rawBytes, off);
+    off += 8;
+    const spkLen = readVarInt(rawBytes, off);
+    off += spkLen.size;
+    const scriptPubKey = rawBytes.subarray(off, off + spkLen.value);
+    off += spkLen.value;
+    outputs.push({ valueSats, scriptPubKey });
+  }
+  if (isSegwit) {
+    for (let i = 0; i < inputs.length; i++) {
+      const itemCount = readVarInt(rawBytes, off);
+      off += itemCount.size;
+      const witness = [];
+      for (let w = 0; w < itemCount.value; w++) {
+        const wLen = readVarInt(rawBytes, off);
+        off += wLen.size;
+        witness.push(rawBytes.subarray(off, off + wLen.value));
+        off += wLen.value;
+      }
+      inputs[i].witness = witness;
+    }
+  }
+  if (off + 4 !== rawBytes.length) {
+    throw new Error(`Invalid raw transaction trailing bytes (${rawBytes.length - (off + 4)})`);
+  }
+  const locktime = readU32le(rawBytes, off);
+  const txObj = { version, isSegwit, inputs, outputs, locktime };
+  txObj.txidHex = computeTxidHex(txObj);
+  return txObj;
+}
+
 export function computeTxidHex(txObj) {
   const nonWitness = serializeRawTx({ ...txObj, includeWitness: false });
   return bytesToHex(reverseBytes(dsha256(nonWitness)));
@@ -402,7 +466,15 @@ export function createSegwitPsbt({ version = 2, inputs, outputs, locktime = 0 })
         ? inp.scriptPubKey
         : hexToBytes(inp.scriptPubKeyHex || bytesToHex(addressToScriptPubKey(inp.address)));
     const witnessUtxo = concatBytes([u64le(inp.valueSats), encodeVarInt(spk.length), spk]);
-    const kvs = [[new Uint8Array([0x01]), witnessUtxo]];
+    const kvs = [];
+    if (inp.nonWitnessUtxo || inp.nonWitnessUtxoHex) {
+      const prevTxBytes =
+        inp.nonWitnessUtxo instanceof Uint8Array
+          ? inp.nonWitnessUtxo
+          : hexToBytes(inp.nonWitnessUtxoHex);
+      kvs.push([new Uint8Array([0x00]), prevTxBytes]);
+    }
+    kvs.push([new Uint8Array([0x01]), witnessUtxo]);
     if (inp.witnessScript || inp.witnessScriptHex) {
       const ws =
         inp.witnessScript instanceof Uint8Array
@@ -481,7 +553,63 @@ function p2pkhScriptCodeFromHash160(hash20) {
   return concatBytes([new Uint8Array([0x76, 0xa9, 0x14]), hash20, new Uint8Array([0x88, 0xac])]);
 }
 
-export function signSegwitPsbt(psbtInput, keyEntries) {
+function verifyPsbtInputPrevTx(inp, entries, inputIdx, { requireNonWitnessUtxo = false } = {}) {
+  const nonWitEntry = entries.find(([k]) => k[0] === 0x00 && k.length === 1);
+  const wUtxo = entries.find(([k]) => k[0] === 0x01 && k.length === 1);
+  if (!wUtxo && !nonWitEntry) {
+    throw new Error(`PSBT input[${inputIdx}] missing PSBT_IN_WITNESS_UTXO and PSBT_IN_NON_WITNESS_UTXO`);
+  }
+  let valueSats;
+  let spk;
+  if (wUtxo) {
+    valueSats = readU64le(wUtxo[1], 0);
+    const spkLen = readVarInt(wUtxo[1], 8);
+    spk = wUtxo[1].subarray(8 + spkLen.size, 8 + spkLen.size + spkLen.value);
+  }
+  let prevTxVerified = false;
+  if (nonWitEntry) {
+    const prevTx = parseRawTx(nonWitEntry[1]);
+    if (prevTx.txidHex.toLowerCase() !== String(inp.txidHex || '').toLowerCase()) {
+      throw new Error(
+        `ERR_PREVTX_TXID_MISMATCH: PSBT input[${inputIdx}] full previous tx hash ${prevTx.txidHex} does not match input txid ${inp.txidHex}`
+      );
+    }
+    if (inp.vout < 0 || inp.vout >= prevTx.outputs.length) {
+      throw new Error(
+        `ERR_PREVTX_VOUT_OUT_OF_RANGE: PSBT input[${inputIdx}] vout ${inp.vout} out of range for previous tx`
+      );
+    }
+    const prevOut = prevTx.outputs[inp.vout];
+    if (wUtxo) {
+      if (Number(prevOut.valueSats) !== Number(valueSats)) {
+        throw new Error(
+          `ERR_HIDDEN_FEE_SPOOF: PSBT input[${inputIdx}] witnessUtxo claims ${valueSats} sats, but verified previous tx output has ${prevOut.valueSats} sats`
+        );
+      }
+      if (bytesToHex(prevOut.scriptPubKey).toLowerCase() !== bytesToHex(spk).toLowerCase()) {
+        throw new Error(
+          `ERR_PREVTX_SCRIPT_MISMATCH: PSBT input[${inputIdx}] witnessUtxo scriptPubKey does not match previous tx output`
+        );
+      }
+    } else {
+      valueSats = prevOut.valueSats;
+      spk = prevOut.scriptPubKey;
+    }
+    prevTxVerified = true;
+  } else if (requireNonWitnessUtxo) {
+    throw new Error(
+      `ERR_MISSING_NON_WITNESS_UTXO: PSBT input[${inputIdx}] is missing full previous transaction (PSBT_IN_NON_WITNESS_UTXO). Offline signing requires full prevtx for every SegWit input to prevent hidden-fee spoofing.`
+    );
+  }
+  return {
+    valueSats,
+    spk,
+    spkHex: bytesToHex(spk).toLowerCase(),
+    prevTxVerified,
+  };
+}
+
+export function signSegwitPsbt(psbtInput, keyEntries, opts = {}) {
   const parsed = parseSegwitPsbt(psbtInput);
   const keyList = Array.isArray(keyEntries) ? keyEntries : Object.values(keyEntries);
   const bySpkHex = new Map();
@@ -494,12 +622,9 @@ export function signSegwitPsbt(psbtInput, keyEntries) {
 
   for (let i = 0; i < parsed.tx.inputs.length; i++) {
     const entries = parsed.inputMaps[i];
-    const wUtxo = entries.find(([k]) => k[0] === 0x01 && k.length === 1);
-    if (!wUtxo) throw new Error(`PSBT input[${i}] missing PSBT_IN_WITNESS_UTXO`);
-    const valueSats = readU64le(wUtxo[1], 0);
-    const spkLen = readVarInt(wUtxo[1], 8);
-    const spk = wUtxo[1].subarray(8 + spkLen.size, 8 + spkLen.size + spkLen.value);
-    const spkHex = bytesToHex(spk).toLowerCase();
+    const { valueSats, spk, spkHex } = verifyPsbtInputPrevTx(parsed.tx.inputs[i], entries, i, {
+      requireNonWitnessUtxo: Boolean(opts.requireNonWitnessUtxo),
+    });
 
     const matchedKey = bySpkHex.get(spkHex);
     if (!matchedKey) {
@@ -646,7 +771,10 @@ function readWitnessStackFromFinalized(encodedWitness) {
   return items;
 }
 
-export function inspectSegwitPsbt(psbtInput, { network = 'mainnet', knownKeys = [] } = {}) {
+export function inspectSegwitPsbt(
+  psbtInput,
+  { network = 'mainnet', knownKeys = [], requireNonWitnessUtxo = false } = {}
+) {
   const parsed = parseSegwitPsbt(psbtInput);
   const keyList = keyEntries(knownKeys);
   const bySpkHex = new Map();
@@ -657,16 +785,15 @@ export function inspectSegwitPsbt(psbtInput, { network = 'mainnet', knownKeys = 
 
   let totalInputSats = 0;
   let signedCount = 0;
+  let allPrevTxVerified = true;
   const inputs = [];
   for (let i = 0; i < parsed.tx.inputs.length; i++) {
     const inp = parsed.tx.inputs[i];
     const entries = parsed.inputMaps[i];
-    const wUtxo = entries.find(([k]) => k[0] === 0x01 && k.length === 1);
-    if (!wUtxo) throw new Error(`PSBT input[${i}] missing PSBT_IN_WITNESS_UTXO`);
-    const valueSats = readU64le(wUtxo[1], 0);
-    const spkLen = readVarInt(wUtxo[1], 8);
-    const spk = wUtxo[1].subarray(8 + spkLen.size, 8 + spkLen.size + spkLen.value);
-    const spkHex = bytesToHex(spk).toLowerCase();
+    const { valueSats, spk, spkHex, prevTxVerified } = verifyPsbtInputPrevTx(inp, entries, i, {
+      requireNonWitnessUtxo,
+    });
+    if (!prevTxVerified) allPrevTxVerified = false;
     const match = bySpkHex.get(spkHex) || null;
     const hasPartialSig = entries.some(([k]) => k[0] === 0x02 && k.length === 34);
     const hasFinalWitness = entries.some(([k]) => k[0] === 0x08 && k.length === 1);
@@ -687,6 +814,7 @@ export function inspectSegwitPsbt(psbtInput, { network = 'mainnet', knownKeys = 
       address: scriptPubKeyToAddress(spk, network),
       scriptType: classifySpkType(spk),
       scriptPubKeyHex: spkHex,
+      prevTxVerified,
       hasPartialSig,
       hasFinalWitness,
       signed,
@@ -739,6 +867,7 @@ export function inspectSegwitPsbt(psbtInput, { network = 'mainnet', knownKeys = 
     feeRateSatVb,
     signedCount,
     allSigned: signedCount === inputs.length && inputs.length > 0,
+    allPrevTxVerified: allPrevTxVerified && inputs.length > 0,
   };
 }
 
@@ -958,6 +1087,7 @@ export function buildUnsignedBtcPsbt({
   bip360MainnetActive = false,
   opReturnMemo = '',
   masterFingerprintHex = '',
+  prevTxHexByTxid = null,
 }) {
   // Step 1: BIP-361 & BIP-360 mainnet safety guard BEFORE building PSBT
   const policy = enforceBip361SendPolicy(toAddress, {
@@ -1124,6 +1254,11 @@ export function buildUnsignedBtcPsbt({
   const psbtInputs = chosen.map((u) => {
     const key = keyMapByAddr.get(u.address);
     const isP2wsh = u.address === key.p2wshAddress || u.scriptType === 'P2WSH';
+    const prevHex =
+      u.nonWitnessUtxoHex ||
+      u.rawTxHex ||
+      (prevTxHexByTxid && typeof prevTxHexByTxid === 'object' ? prevTxHexByTxid[u.txid] : '') ||
+      '';
     return {
       txidHex: u.txid,
       vout: Number(u.vout),
@@ -1131,6 +1266,8 @@ export function buildUnsignedBtcPsbt({
       address: u.address,
       scriptPubKeyHex: isP2wsh ? key.p2wshScriptPubKeyHex : key.p2wpkhScriptPubKeyHex,
       witnessScript: isP2wsh ? key.p2wshWitnessScript : undefined,
+      nonWitnessUtxo: u.nonWitnessUtxo instanceof Uint8Array ? u.nonWitnessUtxo : undefined,
+      nonWitnessUtxoHex: prevHex || undefined,
       pubCompressed: key.pubCompressed,
       masterFingerprintHex: masterFingerprintHex || key.masterFingerprintHex || '',
       path: key.path,
