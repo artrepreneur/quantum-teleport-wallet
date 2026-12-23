@@ -23,9 +23,24 @@ import {
   parseHardenedShardBundle,
 } from './btc_keys.js';
 import { buildDefaultWalletP2mrTree, encodeP2mrAddress } from './bip360_bip361.js';
+import {
+  SHRINCS_DEFAULT_MODE,
+  SHRINCS_STATELESS_WITNESS_BYTES,
+  SHRINCS_WALLET_ROTATION_ADVISORY,
+  assessPqKeySignatureBudget,
+  deriveShrincsKeySeed48,
+} from './shrincs_stateless.js';
 
 export function generateMnemonic12() {
   return generateBip39Mnemonic(128);
+}
+
+export function generateMnemonic24() {
+  return generateBip39Mnemonic(256);
+}
+
+export function generateDefaultMnemonic() {
+  return generateMnemonic24();
 }
 
 export function normalizeMnemonic(mnemonic) {
@@ -52,6 +67,8 @@ export function deriveWalletStateFromMnemonic(
   changeIndex = 0
 ) {
   const norm = normalizeBip39Mnemonic(mnemonic);
+  const seedWordCount = norm ? norm.split(' ').length : 0;
+  const seedEntropyBits = Math.round((seedWordCount * 32) / 3);
   const masterSeed = deriveMasterSeed(norm);
 
   // NIST FIPS 205 SLH-DSA-SHA2-128s seed48 (zero classical dependency for PQ Chain account)
@@ -59,6 +76,26 @@ export function deriveWalletStateFromMnemonic(
   const s2 = sha256(concatBytes([utf8ToBytes('LSS-WALLET-FIPS205-ACCT-V1:1'), masterSeed]));
   const seed48 = concatBytes([s1, s2.subarray(0, 16)]);
   const slhKeys = slhKeygen(seed48);
+
+  // Stateless SHRINCS domain-separated 48-byte key triple (independent skSeed/skPrf/pkSeed per key & pruning setting)
+  const shrincsTriple0 = deriveShrincsKeySeed48(masterSeed, {
+    keyIndex: 0,
+    setting: 'SHRINCS-STATELESS-V1',
+    pruningMode: 'unpruned',
+  });
+  const pqShrincsProfile = {
+    mode: SHRINCS_DEFAULT_MODE,
+    setting: shrincsTriple0.setting,
+    pruningMode: shrincsTriple0.pruningMode,
+    keyIndex: shrincsTriple0.keyIndex,
+    pkSeedHex: shrincsTriple0.pkSeedHex,
+    seedWordCount,
+    seedEntropyBits,
+    recommended24WordMet: seedEntropyBits >= 256,
+    statelessWitnessPlanBytes: SHRINCS_STATELESS_WITNESS_BYTES,
+    rotationBudget: assessPqKeySignatureBudget(0),
+    rotationAdvisoryAt: SHRINCS_WALLET_ROTATION_ADVISORY,
+  };
 
   // Standard BIP-84 HD SegWit v0 keys (m/84'/coin'/0'/change/index) with 20 receive / 10 change lookahead
   const receiveIdx = Math.max(0, Number(btcIndex || 0));
@@ -79,6 +116,9 @@ export function deriveWalletStateFromMnemonic(
   return {
     watchOnly: false,
     mnemonic: norm,
+    seedWordCount,
+    seedEntropyBits,
+    pqShrincsProfile,
     network,
     btcIndex: receiveIdx,
     changeIndex: internalIdx,

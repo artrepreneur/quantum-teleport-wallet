@@ -268,8 +268,9 @@ function updateBtcSendPolicyBadge() {
         pill.textContent = `${classification.type} Blocked`;
         pill.className = 'pill pill-danger';
       } else if (classification.type === 'P2PKH') {
-        pill.textContent = 'Legacy Blocked';
-        pill.className = 'pill pill-danger';
+        const strict = String(cachedSettings?.bip361Phase || 'PHASE_A').toUpperCase() !== 'OFF';
+        pill.textContent = strict ? 'Legacy Blocked' : 'Legacy Warning';
+        pill.className = strict ? 'pill pill-danger' : 'pill pill-warn';
       } else if (classification.type === 'P2MR' && classification.hrp === 'bc') {
         pill.textContent = 'Mainnet bc1z Locked';
         pill.className = 'pill pill-danger';
@@ -1014,8 +1015,8 @@ function renderMainState(state) {
   }
   if (pkDesc) {
     pkDesc.textContent = state.hasPasskey
-      ? `Passkey unlock is active (${state.passkeyMeta?.rpId || 'teleporter.finance'}). Your Vault Password and 12-word recovery phrase remain valid anytime.`
-      : 'Enroll Touch ID, Face ID, or Windows Hello (WebAuthn PRF) as a fast alternative to your vault password. Your password and 12-word recovery phrase remain valid anytime.';
+      ? `Passkey unlock is active (${state.passkeyMeta?.rpId || 'teleporter.finance'}). Your Vault Password and recovery phrase remain valid anytime.`
+      : 'Enroll Touch ID, Face ID, or Windows Hello (WebAuthn PRF) as a fast alternative to your vault password. Your password and recovery phrase remain valid anytime.';
   }
   if (pkEnrollForm) pkEnrollForm.classList.toggle('hidden', Boolean(state.hasPasskey));
   if (pkDisableBtn) pkDisableBtn.classList.toggle('hidden', !state.hasPasskey);
@@ -1100,6 +1101,10 @@ function renderMainState(state) {
     document.getElementById('set-autolock').value = String(settings.autoLockMinutes ?? 15);
   }
   document.getElementById('set-bip361-phase').value = settings.bip361Phase;
+  const bip361GuardChk = document.getElementById('set-bip361-guardrail-toggle');
+  if (bip361GuardChk) {
+    bip361GuardChk.checked = String(settings.bip361Phase || 'PHASE_A').toUpperCase() !== 'OFF';
+  }
   document.getElementById('set-rpc-url').value = settings.rpcUrl;
   if (document.getElementById('set-btc-backend')) {
     document.getElementById('set-btc-backend').value = settings.btcBackendMode || 'SIMNET_LOCAL';
@@ -1709,6 +1714,26 @@ function wireEvents() {
       showBanner(err.message, true);
     }
   });
+  const bip361GuardToggle = document.getElementById('set-bip361-guardrail-toggle');
+  if (bip361GuardToggle) {
+    bip361GuardToggle.addEventListener('change', async (e) => {
+      try {
+        const nextPhase = e.target.checked ? 'PHASE_A' : 'OFF';
+        await bgCall('LSS_UI_SET_SETTINGS', { bip361Phase: nextPhase });
+        if (cachedSettings) cachedSettings.bip361Phase = nextPhase;
+        const phaseSel = document.getElementById('set-bip361-phase');
+        if (phaseSel) phaseSel.value = nextPhase;
+        updateBtcSendPolicyBadge();
+        showBanner(
+          e.target.checked
+            ? 'BIP-361 Guardrail enabled (blocks Legacy P2PKH & exposed P2TR sends).'
+            : 'BIP-361 Legacy P2PKH block relaxed (warning only; P2TR stays blocked).'
+        );
+      } catch (err) {
+        showBanner(err.message, true);
+      }
+    });
+  }
 
   // Setup: Create vs Import 12 words vs Watch-Only Cold Vault (zpub)
   let setupMode = 'create';
@@ -1772,7 +1797,7 @@ function wireEvents() {
   document.getElementById('setup-copy-btn').addEventListener('click', async () => {
     if (!pendingCreateMnemonic) return;
     await navigator.clipboard.writeText(pendingCreateMnemonic);
-    showBanner('12-word recovery phrase copied. Store it offline!');
+    showBanner('24-word recovery phrase copied. Store it offline!');
   });
   document.getElementById('setup-regen-btn').addEventListener('click', () => {
     loadNewCreateMnemonic().catch((err) => showBanner(err.message, true));
@@ -1807,7 +1832,7 @@ function wireEvents() {
         throw new Error('Passwords do not match');
       }
       if (setupMode === 'create' && !document.getElementById('setup-seed-confirm').checked) {
-        throw new Error('Please check the box confirming you saved your 12-word recovery phrase offline.');
+        throw new Error('Please check the box confirming you saved your 24-word recovery phrase offline.');
       }
       const mnemonic = setupMode === 'import'
         ? document.getElementById('setup-import-mnemonic').value
@@ -1886,7 +1911,7 @@ function wireEvents() {
     try {
       await bgCall('LSS_UI_RESET_VAULT');
       document.getElementById('unlock-reset-confirm').classList.add('hidden');
-      showBanner('Local vault cleared. Create or import a 12-word phrase.');
+      showBanner('Local vault cleared. Create or import a 12- or 24-word phrase.');
       await refreshUI();
     } catch (err) {
       showBanner(err.message, true);
@@ -3018,7 +3043,7 @@ function wireEvents() {
   document.getElementById('passkey-disable-btn').addEventListener('click', async () => {
     try {
       await bgCall('LSS_UI_PASSKEY_DISABLE');
-      showBanner('Passkey unlock disabled (password & 12-word phrase remain active).');
+      showBanner('Passkey unlock disabled (password & recovery phrase remain active).');
       await refreshUI();
     } catch (err) {
       showBanner(err.message, true);
@@ -3065,7 +3090,7 @@ function wireEvents() {
     const phrase = document.getElementById('revealed-seed-box').dataset.mnemonic || '';
     if (!phrase) return;
     await navigator.clipboard.writeText(phrase);
-    showBanner('12-word recovery phrase copied! Clear clipboard when done.');
+    showBanner('Recovery phrase copied! Clear clipboard when done.');
   });
 
   document.getElementById('revealed-seed-hide-btn').addEventListener('click', () => {
@@ -3090,7 +3115,7 @@ function wireEvents() {
       btn.textContent = 'Reset / Remove Vault';
       hideRevealedSeed();
       await bgCall('LSS_UI_RESET_VAULT');
-      showBanner('Local vault wiped. Set up or import your 12-word recovery phrase.');
+      showBanner('Local vault wiped. Set up or import your recovery phrase.');
       await refreshUI();
     } catch (err) {
       showBanner(err.message, true);

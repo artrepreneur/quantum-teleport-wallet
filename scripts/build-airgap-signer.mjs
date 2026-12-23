@@ -27,6 +27,7 @@ const MODULE_ORDER = [
   'btc_keys.js',
   'btc_tx.js',
   'slh_dsa_128s.js',
+  'shrincs_stateless.js',
   'vault.js',
 ];
 
@@ -75,7 +76,7 @@ function buildBundledCryptoJs() {
   return [
     'const __mods = Object.create(null);',
     ...chunks,
-    'window.__QT_AIRGAP_CRYPTO__ = Object.assign({}, __mods["sha256.js"], __mods["bip39_english.js"], __mods["bip360_bip361.js"], __mods["btc_keys.js"], __mods["btc_tx.js"], __mods["slh_dsa_128s.js"], __mods["vault.js"]);',
+    'window.__QT_AIRGAP_CRYPTO__ = Object.assign({}, __mods["sha256.js"], __mods["bip39_english.js"], __mods["bip360_bip361.js"], __mods["btc_keys.js"], __mods["btc_tx.js"], __mods["slh_dsa_128s.js"], __mods["shrincs_stateless.js"], __mods["vault.js"]);',
   ].join('\n');
 }
 
@@ -254,19 +255,19 @@ function buildHtml(cryptoBundleJs, qrVendorJs) {
           </select>
         </div>
         <div style="display:flex;align-items:flex-end;gap:8px;">
-          <button type="button" class="btn btn-primary" id="gen-seed-btn" style="width:100%;">Generate New 12-Word Seed</button>
+          <button type="button" class="btn btn-primary" id="gen-seed-btn" style="width:100%;">Generate New 24-Word Seed (256-bit)</button>
         </div>
       </div>
 
-      <label for="mnemonic-input">Or Paste Existing 12-Word BIP-39 Recovery Phrase</label>
-      <textarea id="mnemonic-input" rows="2" placeholder="word1 word2 ... word12" autocomplete="off" spellcheck="false"></textarea>
+      <label for="mnemonic-input">Or Paste Existing 12- or 24-Word BIP-39 Recovery Phrase</label>
+      <textarea id="mnemonic-input" rows="2" placeholder="word1 word2 ... (12 or 24 BIP-39 words)" autocomplete="off" spellcheck="false"></textarea>
       <div class="btn-row">
         <button type="button" class="btn btn-primary" id="load-seed-btn">Wake Up Seed in RAM</button>
       </div>
 
       <div id="seed-display-wrap" class="hidden" style="margin-top:14px;">
         <div class="card-hdr">
-          <span class="muted"><strong>Write these 12 words on paper/metal offline.</strong> Never photograph or paste online.</span>
+          <span class="muted"><strong>Write these recovery words on paper/metal offline.</strong> 24 words (256-bit) recommended for post-quantum multi-wallet defense.</span>
           <span class="pill pill-accent" id="fp-pill">FP: --</span>
         </div>
         <div id="seed-grid" class="seed-grid"></div>
@@ -289,7 +290,7 @@ function buildHtml(cryptoBundleJs, qrVendorJs) {
         <h2>Export Watch-Only Cold Vault to Chrome Extension</h2>
         <span class="pill pill-ok">Public Data Only &bull; 0 Private Keys</span>
       </div>
-      <div id="watch-no-seed" class="banner warn">Load or generate your 12-word seed in Tab 1 first.</div>
+      <div id="watch-no-seed" class="banner warn">Load or generate your 24-word seed in Tab 1 first.</div>
       <div id="watch-content" class="hidden">
         <div class="btn-row" style="margin-top:0;margin-bottom:12px;">
           <button type="button" class="btn btn-primary" id="export-mode-shards-btn">Mode A: Hardened Shards (Zero zpub &bull; Default)</button>
@@ -347,7 +348,7 @@ function buildHtml(cryptoBundleJs, qrVendorJs) {
         <h2>Independently Verify Receive Address Offline</h2>
         <span class="pill pill-accent">Checks Hardened Shards + Standard BIP-84</span>
       </div>
-      <div id="verify-no-seed" class="banner warn">Load your 12-word seed in Tab 1 first.</div>
+      <div id="verify-no-seed" class="banner warn">Load your seed in Tab 1 first.</div>
       <div id="verify-content" class="hidden">
         <label for="verify-addr-input">Paste Address Shown by Chrome / Exchange Withdrawal Screen</label>
         <input type="text" id="verify-addr-input" placeholder="bc1q... or tb1q..." autocomplete="off" />
@@ -355,6 +356,21 @@ function buildHtml(cryptoBundleJs, qrVendorJs) {
           <button type="button" class="btn btn-primary" id="verify-addr-btn">Verify Address Belongs to My Seed</button>
         </div>
         <div id="verify-result" class="banner hidden" style="margin-top:10px;"></div>
+
+        <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
+          <div class="card-hdr">
+            <h2 style="font-size:14px;">Full BIP-360 P2MR Script-Tree Verification (Never Trust Host Root)</h2>
+            <span class="pill pill-ok">Stateless SHRINCS Ready</span>
+          </div>
+          <p class="muted" style="margin:0 0 8px;">Rebuilds ALL leaves (primary PQ leaf + backup fallback leaf) directly from your offline seed and rejects any host-chosen root mismatch.</p>
+          <div class="kv" id="verify-p2mr-rebuilt-val">--</div>
+          <label for="verify-p2mr-host-input" style="margin-top:8px;">Paste Host-Claimed P2MR Merkle Root (0x...) or Address (bc1z/tb1z/bcrt1z)</label>
+          <input type="text" id="verify-p2mr-host-input" placeholder="0x... Merkle root or bc1z.../bcrt1z... address" autocomplete="off" />
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" id="verify-p2mr-btn">Rebuild Tree &amp; Verify Host Root</button>
+          </div>
+          <div id="verify-p2mr-result" class="banner hidden" style="margin-top:10px;"></div>
+        </div>
 
         <h2 style="margin:14px 0 8px;font-size:14px;">First 20 Hardened P2WSH Receive Shards (Zero Chain Code)</h2>
         <div id="verify-addr-list" class="item-list"></div>
@@ -369,7 +385,7 @@ function buildHtml(cryptoBundleJs, qrVendorJs) {
         <h2>Inspect &amp; Sign BIP-174 PSBT Offline</h2>
         <span class="pill pill-ok">RFC 6979 Low-S ECDSA</span>
       </div>
-      <div id="sign-no-seed" class="banner warn">Load your 12-word seed in Tab 1 first.</div>
+      <div id="sign-no-seed" class="banner warn">Load your seed in Tab 1 first.</div>
       <div id="sign-content" class="hidden">
         <label for="psbt-file-input">Load Unsigned .psbt File (via USB)</label>
         <input type="file" id="psbt-file-input" accept=".psbt,.txt,application/octet-stream" style="margin-bottom:8px;" />
@@ -511,7 +527,7 @@ ${safeCrypto}
   function renderSeedGrid(mnemonic) {
     const grid = $('seed-grid');
     grid.replaceChildren();
-    mnemonic.split(/\s+/).filter(Boolean).forEach(function (w, i) {
+    mnemonic.trim().split(/\\s+/).filter(Boolean).forEach(function (w, i) {
       const chip = document.createElement('div');
       chip.className = 'seed-chip';
       const n = document.createElement('span');
@@ -568,6 +584,7 @@ ${safeCrypto}
     activeAllKeys = activeHardenedRecvKeys.concat(activeHardenedChgKeys, activeRecvKeys, activeChgKeys);
 
     const wState = C.deriveWalletStateFromMnemonic(activeMnemonic, activeNetwork, 0, 0);
+    window.__QT_ACTIVE_WSTATE__ = wState;
     activeWatchBundle = {
       format: 'QT-WATCH-VAULT-V1',
       network: activeNetwork,
@@ -602,6 +619,15 @@ ${safeCrypto}
 
     $('verify-no-seed').classList.add('hidden');
     $('verify-content').classList.remove('hidden');
+    const p2mrCheck = C.verifyOfflineP2mrTree({
+      slhPk32: C.hexToBytes(wState.pqPkHex),
+      btcFallbackPub33: C.hexToBytes(wState.btcPubCompressedHex),
+      network: activeNetwork,
+    });
+    $('verify-p2mr-rebuilt-val').textContent =
+      'Rebuilt Root: ' + p2mrCheck.rebuiltRootHex +
+      '\\nRebuilt P2MR Addr: ' + p2mrCheck.rebuiltAddress +
+      '\\nLeaves Verified Locally: ' + p2mrCheck.leavesVerified + ' (' + p2mrCheck.leaves.map(function (l) { return l.label; }).join(' + ') + ')';
     const list = $('verify-addr-list');
     list.replaceChildren();
     activeHardenedRecvKeys.slice(0, 20).forEach(function (k) {
@@ -643,6 +669,7 @@ ${safeCrypto}
     activeWatchBundle = null;
     activeHardenedBundle = null;
     activeXpubInfo = null;
+    window.__QT_ACTIVE_WSTATE__ = null;
     activeUnsignedPsbt = '';
     lastSignedPsbtB64 = '';
     lastSignedTxid = '';
@@ -694,10 +721,10 @@ ${safeCrypto}
 
   $('gen-seed-btn').addEventListener('click', function () {
     try {
-      activeMnemonic = C.generateMnemonic12();
+      activeMnemonic = C.generateMnemonic24();
       $('mnemonic-input').value = activeMnemonic;
       deriveAllForSeed();
-      showStatus('Generated new 12-word BIP-39 seed in RAM using WebCrypto CSPRNG.', 'ok');
+      showStatus('Generated new 24-word (256-bit) BIP-39 seed in RAM using WebCrypto CSPRNG.', 'ok');
     } catch (err) {
       showStatus(err.message, 'error');
     }
@@ -762,6 +789,38 @@ ${safeCrypto}
     } else {
       resEl.className = 'banner error';
       resEl.textContent = 'WARNING: Address NOT found in first 50 receive / 30 change addresses of this seed! Do NOT send funds.';
+    }
+  });
+
+  $('verify-p2mr-btn').addEventListener('click', function () {
+    const claimed = $('verify-p2mr-host-input').value.trim();
+    const resEl = $('verify-p2mr-result');
+    resEl.classList.remove('hidden');
+    const wState = window.__QT_ACTIVE_WSTATE__;
+    if (!wState) {
+      resEl.className = 'banner warn';
+      resEl.textContent = 'Load your seed in Tab 1 first.';
+      return;
+    }
+    if (!claimed) {
+      resEl.className = 'banner warn';
+      resEl.textContent = 'Paste a host-claimed P2MR Merkle root (0x...) or P2MR address.';
+      return;
+    }
+    const isHexRoot = /^(0x)?[0-9a-fA-F]{64}$/.test(claimed);
+    const check = C.verifyOfflineP2mrTree({
+      slhPk32: C.hexToBytes(wState.pqPkHex),
+      btcFallbackPub33: C.hexToBytes(wState.btcPubCompressedHex),
+      network: activeNetwork,
+      hostClaimedRootHex: isHexRoot ? claimed : '',
+      hostClaimedAddress: isHexRoot ? '' : claimed,
+    });
+    if (check.verified) {
+      resEl.className = 'banner ok';
+      resEl.textContent = 'VERIFIED! Full P2MR script tree (' + check.leavesVerified + ' leaves incl. backup leaf) rebuilt offline matches host claim byte-for-byte.';
+    } else {
+      resEl.className = 'banner error';
+      resEl.textContent = 'REJECTED! ' + check.errors.join(' ');
     }
   });
 

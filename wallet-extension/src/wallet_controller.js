@@ -40,7 +40,9 @@ import {
   deriveWalletStateFromMnemonic,
   deriveWatchOnlyWalletState,
   encryptVault,
+  generateDefaultMnemonic,
   generateMnemonic12,
+  generateMnemonic24,
   normalizeMnemonic,
   resolveVaultIterations,
   signPqMessageWithVault,
@@ -344,6 +346,9 @@ export function createWalletController({
       preferBunkerChange: wallet.preferBunkerChange !== false,
       pqAddress: wallet.pqAddress || '',
       pqPubKeyHex: wallet.pqPkHex || '',
+      seedWordCount: Number(wallet.seedWordCount || 0),
+      seedEntropyBits: Number(wallet.seedEntropyBits || 0),
+      pqShrincsProfile: wallet.pqShrincsProfile || null,
       btcPath: wallet.btcPath,
       btcIndex: wallet.btcIndex ?? settings.btcIndex ?? 0,
       changeIndex: wallet.changeIndex ?? settings.changeIndex ?? 0,
@@ -1104,8 +1109,11 @@ export function createWalletController({
         return { account: publicAccountView(derived, settings), settings };
       }
 
-      case 'LSS_UI_GENERATE_MNEMONIC':
-        return { mnemonic: generateMnemonic12() };
+      case 'LSS_UI_GENERATE_MNEMONIC': {
+        const reqWords = Number(msg.words || 24);
+        const mnemonic = reqWords === 12 ? generateMnemonic12() : generateMnemonic24();
+        return { mnemonic, words: reqWords === 12 ? 12 : 24, entropyBits: reqWords === 12 ? 128 : 256 };
+      }
 
       case 'LSS_UI_CREATE_OR_IMPORT': {
         if ((await hasVaultStored()) && msg.forceOverwrite !== true) {
@@ -1113,7 +1121,7 @@ export function createWalletController({
             'ERR_VAULT_ALREADY_EXISTS: A wallet vault already exists. Reset the existing vault before creating or importing a new phrase.'
           );
         }
-        const mnemonic = msg.mnemonic ? normalizeMnemonic(msg.mnemonic) : generateMnemonic12();
+        const mnemonic = msg.mnemonic ? normalizeMnemonic(msg.mnemonic) : generateDefaultMnemonic();
         settings.btcIndex = 0;
         settings.changeIndex = 0;
         if (typeof msg.seedBackedUp === 'boolean') settings.seedBackedUp = msg.seedBackedUp;

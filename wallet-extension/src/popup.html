@@ -40,42 +40,42 @@
 
     <div id="banner-msg" class="banner hidden" role="status"></div>
 
-    <!-- SETUP VIEW (12-WORD SEED BACKUP + IMPORT) -->
+    <!-- SETUP VIEW (24-WORD SEED BACKUP + 12/24-WORD IMPORT) -->
     <section id="view-setup" class="view auth-view hidden">
       <div class="auth-container">
         <div class="card hero-setup">
           <div class="w-logo big" aria-hidden="true">QT</div>
           <h2>Self-Custodial Bitcoin &amp; Quantum Vault</h2>
           <p class="muted">
-            Keys are generated locally in your browser from one standard 12-word recovery phrase and encrypted with AES-256-GCM.
+            Keys are generated locally in your browser from a 24-word (256-bit) BIP-39 recovery phrase and encrypted with AES-256-GCM.
           </p>
         </div>
 
         <div class="card">
           <div class="tab-mini seg-3">
             <button type="button" class="tab-mini-btn active" id="setup-mode-create">Create New</button>
-            <button type="button" class="tab-mini-btn" id="setup-mode-import">Import 12 Words</button>
+            <button type="button" class="tab-mini-btn" id="setup-mode-import">Import Phrase</button>
             <button type="button" class="tab-mini-btn" id="setup-mode-watch">Cold Vault (Offline)</button>
           </div>
 
           <div id="setup-create-box">
             <div class="card-title-row" style="margin-bottom:6px;">
-              <span class="field-label-inline">Secret Recovery Phrase</span>
+              <span class="field-label-inline">24-Word Secret Recovery Phrase (256-bit)</span>
               <div class="inline-actions">
                 <button type="button" class="btn-copy" id="setup-copy-btn">Copy Words</button>
                 <button type="button" class="btn-copy" id="setup-regen-btn">New Phrase</button>
               </div>
             </div>
-            <div id="setup-word-grid" class="seed-grid" aria-label="12-word recovery phrase"></div>
+            <div id="setup-word-grid" class="seed-grid" aria-label="24-word recovery phrase"></div>
             <label class="check-row" style="margin-top:10px;">
               <input type="checkbox" id="setup-seed-confirm" />
-              <span>I have written down my 12-word recovery phrase offline. Anyone with these words controls my funds.</span>
+              <span>I have written down my 24-word recovery phrase offline. Anyone with these words controls my funds.</span>
             </label>
           </div>
 
           <div id="setup-import-box" class="hidden">
-            <label class="field-label">Enter 12-Word BIP-39 Recovery Phrase
-              <textarea id="setup-import-mnemonic" rows="3" placeholder="word1 word2 word3 ... (12 standard BIP-39 words)"></textarea>
+            <label class="field-label">Enter 12- or 24-Word BIP-39 Recovery Phrase
+              <textarea id="setup-import-mnemonic" rows="3" placeholder="word1 word2 word3 ... (12 or 24 standard BIP-39 words)"></textarea>
             </label>
           </div>
 
@@ -133,9 +133,9 @@
             <input type="password" id="unlock-password" placeholder="Enter Vault Password" required />
             <button type="submit" class="btn btn-primary">Unlock Wallet</button>
           </form>
-          <button type="button" class="btn btn-ghost btn-sm" id="unlock-reset-btn" style="margin-top:10px;">Reset / Import Different 12-Word Phrase</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="unlock-reset-btn" style="margin-top:10px;">Reset / Import Different Recovery Phrase</button>
           <div id="unlock-reset-confirm" class="callout-warn hidden" style="margin-top:8px; text-align:left;">
-            <div>Resetting deletes the encrypted local vault from this browser. Make sure you have your 12-word recovery phrase saved.</div>
+            <div>Resetting deletes the encrypted local vault from this browser. Make sure you have your recovery phrase saved offline.</div>
             <div class="btn-pair" style="margin-top:8px;">
               <button type="button" class="btn btn-secondary btn-sm" id="unlock-reset-cancel">Cancel</button>
               <button type="button" class="btn btn-danger btn-sm" id="unlock-reset-do">Wipe &amp; Start Fresh</button>
@@ -1188,6 +1188,14 @@
 
               <label class="switch-row">
                 <div>
+                  <div style="font-weight:600; font-size:12.5px;">BIP-361 Legacy Send Guardrail</div>
+                  <div class="muted">Block sends to sunset Legacy (P2PKH) and exposed Taproot (P2TR) scripts to preserve quantum hygiene.</div>
+                </div>
+                <input type="checkbox" id="set-bip361-guardrail-toggle" checked />
+              </label>
+
+              <label class="switch-row">
+                <div>
                   <div style="font-weight:600; font-size:12.5px;">Developer &amp; Signing Details</div>
                   <div class="muted">Show BIP-174 PSBT hex, Coin Control, derivation paths &amp; BIP-360 script trees.</div>
                 </div>
@@ -1231,7 +1239,7 @@
               <span class="pill pill-net" id="settings-passkey-pill">Not Set</span>
             </div>
             <p class="muted" id="settings-passkey-desc" style="margin:0 0 8px;">
-              Enroll Touch ID, Face ID, or Windows Hello (WebAuthn PRF) as a fast alternative to your vault password. Your password and 12-word recovery phrase remain valid anytime.
+              Enroll Touch ID, Face ID, or Windows Hello (WebAuthn PRF) as a fast alternative to your vault password. Your password and recovery phrase remain valid anytime.
             </p>
             <form id="passkey-enroll-form" class="inline-input-btn">
               <input type="password" id="passkey-enroll-pw" autocomplete="current-password" placeholder="Enter Vault Password" required />
@@ -1266,11 +1274,11 @@
 
           <div class="card" id="settings-seed-card">
             <div class="card-title-row">
-              <span>Secret Recovery Phrase (12 Words)</span>
+              <span>Secret Recovery Phrase</span>
               <span class="pill" id="settings-backup-pill">Saved</span>
             </div>
             <p class="muted" style="margin:0 0 8px;">
-              Never share these 12 words. Anyone with them can recreate all Bitcoin and Quantum Chain keys.
+              Never share these words. New vaults use 24-word (256-bit) BIP-39 seeds; imported 12-word vaults remain supported.
             </p>
             <form id="reveal-seed-form" class="inline-input-btn">
               <input type="password" id="reveal-seed-pw" placeholder="Enter Vault Password" required />
@@ -1314,7 +1322,7 @@
               </form>
             </details>
             <div class="callout-mini" style="margin-top:8px;">
-              <strong>Security Standard:</strong> Post-quantum signatures use <strong>NIST FIPS 205 (SLH-DSA-SHA2-128s)</strong> only. Bitcoin L1 sends use SegWit v0 (RFC 6979) while mainnet <code>bc1z</code> stays locked pending soft-fork activation.
+              <strong>Security Standard:</strong> 24-word (256-bit) BIP-39 entropy, stateless <strong>NIST FIPS 205 (SLH-DSA-SHA2-128s)</strong> &amp; SHRINCS-ready independent key triples, and SegWit v0 / 256-bit P2WSH on Bitcoin L1 while mainnet <code>bc1z</code> stays locked pending soft-fork activation.
             </div>
           </div>
 
