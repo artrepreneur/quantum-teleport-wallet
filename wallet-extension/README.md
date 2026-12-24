@@ -26,14 +26,14 @@ Self-custodial Manifest V3 Bitcoin-first browser wallet built around **zero-infr
 - **Optional Native BTC L1 Swaps & Onramp:** Built-in BTC L1 swap quotes (NEAR Intents 1Click primary, THORChain fallback) and pre-filled Coinbase Onramp URLs with zero bridge lockup.
 - **Optional Bitcoin & Lightning AI Credits (`/ai/`):** Get an instant anonymous PPQ.ai API key, fund balances strictly with Bitcoin L1 or Bitcoin Lightning, monitor balances, and chat across 380+ models with keys encrypted locally.
 
-> **Version Status:** `v0.2.8` is live on the Chrome Web Store; `v0.2.10` is the verified instant-open release (non-blocking `<50ms` UI startup, sticky Esplora failover when `mempool.space` is slow/down, instant Full-Screen unlock with Side Panel auto-sync, Hardened `P2WSH` Shards & Cold Vault).
+> **Version Status:** `v0.2.9` is live on the Chrome Web Store (`v0.2.10` in review); **`v0.2.11`** is the latest reviewed release (24-word 256-bit default seeds, BIP-361 Legacy Send Guardrail, full `PSBT_IN_NON_WITNESS_UTXO` previous-tx verification against hidden-fee spoofing, hardened mainnet witness/network policy, monotonic Lock/Reset race guards, full 20-address Bunker `P2WSH` restore gap, and UTC-deterministic builds).
 
 ---
 
 ## Phase 2 — Pre-Launch R&D Roadmap
 
 - **NIST FIPS 205 (`SLH-DSA-SHA2-128s`) Identities (`pq1...`):** Derived deterministically alongside your BIP-84 Bitcoin account from the same local mnemonic for the upcoming pure-hash Quantum Teleport settlement chain.
-- **BIP-360 (`P2MR`, `bc1z` / `tb1z` / `bcrt1z`) & BIP-361 Policy Engine:** Pre-wired for Testnet/Regtest evaluation with a **non-bypassable mainnet safety lock (`ERR_BIP360_MAINNET_NOT_ACTIVATED`)** preventing accidental sends before Bitcoin consensus activates a standardized soft fork.
+- **BIP-360 (`P2MR`, `bc1z` / `tb1z` / `bcrt1z`) & BIP-361 Policy Engine:** Pre-wired for Testnet/Regtest evaluation behind a **hard mainnet safety lock (`ERR_BIP360_MAINNET_NOT_ACTIVATED`)** preventing accidental sends before Bitcoin consensus activates a standardized soft fork.
 - **Quantum Chain & Pure-Hash FRI-STARK Bridge:** Pre-launch R&D (0 BTC locked in staging) — see [docs/QUANTUM_TELEPORT_WHITEPAPER.md](../docs/QUANTUM_TELEPORT_WHITEPAPER.md) for the full architecture and QPORT monetary policy specification.
 
 > **Security & Compliance Scope:** Standardizes exclusively on NIST FIPS 205 (`SLH-DSA-SHA2-128s`) pure-hash signatures for post-quantum authentication. Live Bitcoin L1 UTXOs remain bounded by ECDSA mempool spend-racing at spend time until Bitcoin activates post-quantum Script opcodes.
@@ -57,5 +57,5 @@ node scripts/build-airgap-signer.mjs
 
 1. Run `node scripts/package-extension.mjs --production --out dist`.
 2. Open `chrome://extensions` (or `brave://extensions`) and toggle **Developer mode** ON.
-3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.10-production/` (or `wallet-extension/` directly for development).
+3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.11-production/` (or `wallet-extension/` directly for development).
 4. Pin **Quantum Teleport Wallet** to the toolbar to open the Side Panel.
