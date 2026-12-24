@@ -11,8 +11,8 @@
 
 Bitcoin-first, self-custodial Chrome MV3 Side Panel wallet supporting **BIP-84 Native SegWit (`bc1q` / `tb1q`)**, a built-in **Offline Cold Vault with Hardened 256-bit `P2WSH` Shards** (zero `zpub` chain code in Chrome, dust-safe multi-output change splitting ≥ 100,000 sats, single-file zero-network offline HTML BIP-174 signer), live on-chain **Quantum UTXO Exposure Audits**, optional **WebAuthn PRF Passkey biometric unlock (`v0.2.7`)**, optional native BTC L1 swaps (NEAR Intents 1Click + THORChain fallback) & Coinbase Onramp, optional **Bitcoin & Lightning AI Credits (`/ai/`)**, and deterministic **NIST FIPS 205 (`SLH-DSA-SHA2-128s`)** post-quantum identities (`pq1...`).
 
-* **Live on Chrome Web Store:** `v0.2.8`
-* **Latest Verified Release (`v0.2.10`):** Instant `<50ms` non-blocking open, sticky Esplora failover (`mempool.space` → `blockstream.info`), instant Full-Screen unlock with Side Panel auto-sync, fixed Side Panel & Full-Screen layout + navigation, Hardened 256-bit `P2WSH` Shards, dust-safe change splitting, offline Cold Vault PSBT signer, and Bitcoin-first AI UI.
+* **Live on Chrome Web Store:** `v0.2.9` (`v0.2.10` in review; **`v0.2.11`** security release packaged & ready)
+* **Latest Audited Source (`v0.2.11`):** 24-word (256-bit) default BIP-39 seeds (12-word import preserved), BIP-361 Legacy Send Guardrail in Settings, full `PSBT_IN_NON_WITNESS_UTXO` previous-tx verification against hidden-fee spoofing, hardened mainnet witness/network policy (`tb1z`/`bcrt1z`/v3–v16 blocked), monotonic session-generation Lock/Reset race guards, full 20-address Bunker `P2WSH` restore gap, decoded `pushTx` output policy, minimal dApp account view, and UTC-deterministic reproducible `.zip` builds.
 
 ---
 
@@ -29,7 +29,7 @@ Bitcoin-first, self-custodial Chrome MV3 Side Panel wallet supporting **BIP-84 N
 
 ## Reproducible Release & Bundle Verification
 
-Build and verify the **`v0.2.10`** bundle and the offline signer locally with Node.js (`>= 18`) and `zip`, or install **`v0.2.8`** directly from the Chrome Web Store:
+Build and verify the **`v0.2.11`** UTC-deterministic bundle and the offline signer locally with Node.js (`>= 18`) and `zip`, or install the published release directly from the Chrome Web Store:
 
 ```bash
 # Chrome MV3 production extension bundle

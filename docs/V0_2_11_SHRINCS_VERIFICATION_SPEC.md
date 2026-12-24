@@ -5,10 +5,10 @@
 **Repositories & Commits:**
 - Core repo: `/Library/WebServer/Documents/MachineLearning/trading/PKT-CASH/ETH/test-token/SHAMIRS/LSS-MPC-ECDSA` (`main` @ `f9d19eb`)
 - Public wallet repo: `https://github.com/artrepreneur/quantum-teleport-wallet` (`main` @ `c3ed08f`)
-- Packaged Chrome MV3 zip: `dist/quantum-teleport-wallet-v0.2.11-production.zip` (deterministic build)
-  - SHA-256: `7ae6afe07ed574cedc63025b481a292a2f82b590d0daa23df996e9cf7c9db5e8`
-- Single-file zero-network offline HTML signer: `dist/quantum-teleport-airgap-signer.html` (`0.2.11-airgap`)
-  - SHA-256: `5526ae4284e4c263cd7d49d94607be246a0c4316c449073ff1251134c1f19bf5`
+- Packaged Chrome MV3 zip: `dist/quantum-teleport-wallet-v0.2.11-production.zip` (UTC-deterministic build across time zones)
+  - SHA-256: `b333a1448d67890f71fbbf8a9eb596abb245239693cf2a9d63deb5b2f8760c36`
+- Single-file zero-network offline HTML signer: `dist/quantum-teleport-airgap-signer.html` (`0.2.11-airgap` — deploy to `teleporter.finance/vault/` **only after** `v0.2.11` is live on Chrome Web Store)
+  - SHA-256: `6c2bb7509e7546c54ab128d6e9e56dad064aa2ed819f4945c9e7639d0d33e74c`
 
 ---
 
@@ -33,7 +33,7 @@ This specification covers the `v0.2.11` wallet implementation against the **SHRI
    - Offline signer **full BIP-360 P2MR script-tree reconstruction & host-root rejection** (verifying BOTH primary PQ leaf and backup fallback leaf from offline seed).
    - User-facing **BIP-361 Legacy Send Guardrail** toggle in Settings → Preferences (default ON = `PHASE_A`, blocking sends to `P2TR`, `P2PK`, and `P2PKH`).
 3. **BIP-360 & FIPS-205 Standards Already Implemented:**
-   - BIP-360 witness v2 (`bc1z`/`tb1z`/`bcrt1z`) P2MR tree builder, parity-1 keyless control blocks, witness stack validator, and non-bypassable Mainnet lock (`ERR_BIP360_MAINNET_NOT_ACTIVATED`).
+   - BIP-360 witness v2 (`bc1z`/`tb1z`/`bcrt1z`) P2MR tree builder, parity-1 keyless control blocks, witness stack validator, and hard Mainnet lock (`ERR_BIP360_MAINNET_NOT_ACTIVATED`).
    - Pure-JS NIST FIPS 205 `SLH-DSA-SHA2-128s` matching the Rust reference implementation byte-for-byte.
 
 **Explicitly OUT of Scope (Not Claimed in `v0.2.11`):**
@@ -124,7 +124,8 @@ All findings from the first independent audit were patched and covered with auto
 - **Medium (Offline signer hidden-fee spoofing & output policy):** Added `PSBT_IN_NON_WITNESS_UTXO` (`0x00`) prevtx verification (`verifyPsbtInputPrevTx`) and `enforceBip361SendPolicy` enforcement in both Inspect and Sign flows of `build-airgap-signer.mjs`, plus Esplora `/tx/:txid/hex` prevtx attachment in `wallet_controller.js`.
 - **Medium (Bunker `P2WSH` restore gap):** Expanded full-scan `getWalletBtcAddressSet` to scan all 20 receive + 10 change `P2WSH` addresses (removed the index-5 cap).
 - **Medium (`pushTx` raw tx policy & prompt + dApp leaks):** Decoded and validated raw tx outputs with `parseRawTx` + `enforceBip361SendPolicy` in both `pushTx` (with decoded prompt) and `LSS_UI_SEND_BTC_L1`; gated `getBip360Info` behind connection check; introduced minimal `dappAccountView()` stripping `extPub`, raw public keys, HD list, and `p2mrLeaves`.
-- **Low (SHRINCS helpers, fee prompt, deterministic zip, labels):** Length-prefixed `setting`/`pruningMode` in `deriveShrincsKeySeed48`, removed hex auto-guessing on string messages, required at least one host claim in `verifyOfflineP2mrTree`, added sliding 8-byte overlap & nonce-reuse checks in `assertHybridKeyIsolation`, resolved live fee rate before dApp approval prompt, normalized zip mtimes for bit-for-bit reproducible archives, bumped `checksum.json` to `0.2.11-airgap`, and removed overstated SHRINCS labels.
+- **Low (SHRINCS helpers, fee prompt, deterministic zip, labels):** Length-prefixed `setting`/`pruningMode` in `deriveShrincsKeySeed48`, removed hex auto-guessing on string messages, required a host claim and explicit integer `leafVersion` in `verifyOfflineP2mrTree`, added sliding 8-byte overlap & nonce-reuse checks in `assertHybridKeyIsolation`, rejected invalid/negative `signatureCount` in `assessPqKeySignatureBudget`, resolved live fee rate before dApp approval prompt, normalized zip mtimes under `TZ=UTC` (verified bit-for-bit identical in `America/New_York`, `UTC`, and `Asia/Tokyo`), bumped `checksum.json` to `0.2.11-airgap`, and removed overstated SHRINCS labels.
+- **Follow-up Round 2 fixes:** Added `sessionGeneration` guards to `LSS_UI_UNLOCK`, `LSS_UI_PASSKEY_UNLOCK`, and `LSS_UI_NEXT_BTC_ADDRESS`; switched unsigned PSBT prevTx download to fetch ONLY the chosen input txids (avoiding rate-limit bursts), fixed `responseType: 'text'` in `fetchRawTxHexEsplora`, and threw `ERR_PREVTX_FETCH_FAILED` on download failure instead of failing silently; surfaced burned satoshi counts on non-zero `OP_RETURN` outputs in `pushTx` approval summaries. **Deployment order:** publish `v0.2.11` on Chrome Web Store first, then deploy `0.2.11-airgap` to `teleporter.finance/vault/` so existing `v0.2.9`/`v0.2.10` Cold Vault users are never blocked by `ERR_MISSING_NON_WITNESS_UTXO`.
 
 ---
 

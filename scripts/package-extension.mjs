@@ -314,7 +314,10 @@ function main() {
   }
   normalizeMtimes(stageDir);
 
-  execFileSync('/usr/bin/zip', ['-q', '-r', '-X', zipPath, bundleName], { cwd: outDir });
+  execFileSync('/usr/bin/zip', ['-q', '-r', '-X', zipPath, bundleName], {
+    cwd: outDir,
+    env: { ...process.env, TZ: 'UTC' },
+  });
   const zipSha = sha256File(zipPath);
 
   const stagedRels = files

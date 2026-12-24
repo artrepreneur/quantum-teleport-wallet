@@ -858,28 +858,7 @@ export function createWalletController({
       .sort((a, b) => Number(a.index || 0) - Number(b.index || 0));
     const changeSplitCount = Math.max(1, Math.min(5, Math.floor(Number(params.changeSplitCount || 1))));
     if (params.unsignedOnly === true || wallet.watchOnly) {
-      // Attach full previous transactions (PSBT_IN_NON_WITNESS_UTXO) when available on Esplora
-      // so the offline signer can verify every SegWit input value & defeat hidden-fee spoofing.
-      const prevTxHexByTxid = {};
-      const useEsploraPrev =
-        settings.btcBackendMode === 'ESPLORA_HTTP' ||
-        (isLiveBitcoinNetwork(settings.network) && settings.btcBackendMode !== 'BITCOIN_CORE_RPC');
-      if (useEsploraPrev) {
-        const uniqueTxids = Array.from(new Set(candidateUtxos.map((u) => u.txid).filter(Boolean)));
-        await Promise.all(
-          uniqueTxids.map(async (txid) => {
-            try {
-              prevTxHexByTxid[txid] = await fetchRawTxHexEsplora({
-                network: settings.network,
-                esploraUrl: settings.esploraUrl,
-                txid,
-                fetchImpl: activeFetch,
-              });
-            } catch (_) {}
-          })
-        );
-      }
-      return buildUnsignedBtcPsbt({
+      const baseOpts = {
         utxos: candidateUtxos,
         toAddress: String(params.toAddress || '').trim(),
         amountSats: Number(params.amountSats),
@@ -896,8 +875,43 @@ export function createWalletController({
         bip360MainnetActive: settings.bip360MainnetActive,
         opReturnMemo: params.opReturnMemo || '',
         masterFingerprintHex: wallet.masterFingerprintHex || '',
-        prevTxHexByTxid,
-      });
+      };
+      // Dry-run coin selection first so we ONLY fetch previous transactions for the exact chosen inputs
+      // (avoids unnecessary Esplora rate-limit bursts across unused UTXOs).
+      const draftPsbt = buildUnsignedBtcPsbt(baseOpts);
+      const useEsploraPrev =
+        settings.btcBackendMode === 'ESPLORA_HTTP' ||
+        (isLiveBitcoinNetwork(settings.network) && settings.btcBackendMode !== 'BITCOIN_CORE_RPC');
+      if (!useEsploraPrev) return draftPsbt;
+
+      const chosenTxids = Array.from(new Set((draftPsbt.inputs || []).map((u) => u.txid).filter(Boolean)));
+      const prevTxHexByTxid = {};
+      const missingPrevTxids = [];
+      await Promise.all(
+        chosenTxids.map(async (txid) => {
+          const preloaded = candidateUtxos.find((u) => u.txid === txid && (u.nonWitnessUtxoHex || u.rawTxHex));
+          if (preloaded) {
+            prevTxHexByTxid[txid] = preloaded.nonWitnessUtxoHex || preloaded.rawTxHex;
+            return;
+          }
+          try {
+            prevTxHexByTxid[txid] = await fetchRawTxHexEsplora({
+              network: settings.network,
+              esploraUrl: settings.esploraUrl,
+              txid,
+              fetchImpl: activeFetch,
+            });
+          } catch (_) {
+            missingPrevTxids.push(txid);
+          }
+        })
+      );
+      if (missingPrevTxids.length > 0 && params.allowMissingPrevTx !== true) {
+        throw new Error(
+          `ERR_PREVTX_FETCH_FAILED: Could not download full previous transaction(s) (${missingPrevTxids.map((t) => t.slice(0, 12)).join(', ')}) required for safe offline PSBT fee verification. Check connection and retry.`
+        );
+      }
+      return buildUnsignedBtcPsbt({ ...baseOpts, prevTxHexByTxid });
     }
     return buildAndSignBtcTransaction({
       utxos: candidateUtxos,
@@ -1239,9 +1253,13 @@ export function createWalletController({
       }
 
       case 'LSS_UI_UNLOCK': {
+        const genAtStart = sessionGeneration;
         const vaultBlob = await getVaultBlob();
         if (!vaultBlob) throw new Error('No wallet initialized');
         const plain = await decryptVault(vaultBlob, msg.password);
+        if (genAtStart !== sessionGeneration) {
+          throw new Error('ERR_SESSION_CHANGED: Wallet was locked or reset during unlock');
+        }
         const btcIdx = Math.max(Number(plain.btcIndex || 0), Number(settings.btcIndex || 0));
         const chgIdx = Math.max(Number(plain.changeIndex || 0), Number(settings.changeIndex || 0));
         if (btcIdx !== Number(settings.btcIndex || 0) || chgIdx !== Number(settings.changeIndex || 0)) {
@@ -1257,9 +1275,15 @@ export function createWalletController({
             { mnemonic: plain.mnemonic, btcIndex: btcIdx, changeIndex: chgIdx },
             msg.password
           );
+          if (genAtStart !== sessionGeneration) {
+            throw new Error('ERR_SESSION_CHANGED: Wallet was locked or reset during unlock');
+          }
           await storage.setLocal(STORAGE_KEY_VAULT, upgradedBlob);
         }
         const derived = deriveWalletStateFromMnemonic(plain.mnemonic, settings.network, btcIdx, chgIdx);
+        if (genAtStart !== sessionGeneration) {
+          throw new Error('ERR_SESSION_CHANGED: Wallet was locked or reset during unlock');
+        }
         await setSessionWallet(derived);
         await notifyChange();
         return { account: publicAccountView(derived, settings) };
@@ -1291,9 +1315,13 @@ export function createWalletController({
       }
 
       case 'LSS_UI_PASSKEY_UNLOCK': {
+        const genAtStart = sessionGeneration;
         const passkeyBlob = await storage.getLocal(STORAGE_KEY_PASSKEY_VAULT);
         if (!passkeyBlob) throw new Error('No passkey enrolled for this vault');
         const plain = await decryptVaultWithPrf(passkeyBlob, msg.prfKeyHex);
+        if (genAtStart !== sessionGeneration) {
+          throw new Error('ERR_SESSION_CHANGED: Wallet was locked or reset during passkey unlock');
+        }
         const btcIdx = Math.max(Number(plain.btcIndex || 0), Number(settings.btcIndex || 0));
         const chgIdx = Math.max(Number(plain.changeIndex || 0), Number(settings.changeIndex || 0));
         if (btcIdx !== Number(settings.btcIndex || 0) || chgIdx !== Number(settings.changeIndex || 0)) {
@@ -1302,6 +1330,9 @@ export function createWalletController({
           await saveSettings(settings);
         }
         const derived = deriveWalletStateFromMnemonic(plain.mnemonic, settings.network, btcIdx, chgIdx);
+        if (genAtStart !== sessionGeneration) {
+          throw new Error('ERR_SESSION_CHANGED: Wallet was locked or reset during passkey unlock');
+        }
         await setSessionWallet(derived);
         await notifyChange();
         return { account: publicAccountView(derived, settings) };
@@ -1345,7 +1376,11 @@ export function createWalletController({
 
       case 'LSS_UI_NEXT_BTC_ADDRESS': {
         if (!wallet) throw new Error('Wallet locked');
+        const genAtStart = sessionGeneration;
         await touchActivity();
+        if (genAtStart !== sessionGeneration || !unlockedWallet) {
+          throw new Error('ERR_SESSION_CHANGED: Wallet was locked or reset during this action');
+        }
         settings.btcIndex = Number(settings.btcIndex || 0) + 1;
         await saveSettings(settings);
         const rederived = rederiveActiveWallet(
@@ -1354,7 +1389,10 @@ export function createWalletController({
           settings.btcIndex,
           settings.changeIndex || 0
         );
-        await setSessionWallet(rederived);
+        if (genAtStart !== sessionGeneration || !unlockedWallet) {
+          throw new Error('ERR_SESSION_CHANGED: Wallet was locked or reset during this action');
+        }
+        await setSessionWallet(rederived, { bumpGeneration: false });
         await notifyChange();
         return { account: publicAccountView(rederived, settings) };
       }
@@ -2409,7 +2447,13 @@ export function createWalletController({
       const rawTxHex = String(params.rawTxHex || '').trim();
       const decoded = inspectAndValidateRawTxOutputs(rawTxHex, settings);
       const outSummary = decoded.outputs
-        .map((o) => (o.isOpReturn ? 'OP_RETURN' : `${o.valueSats.toLocaleString()} sats -> ${o.address}`))
+        .map((o) =>
+          o.isOpReturn
+            ? o.valueSats > 0
+              ? `OP_RETURN (BURNS ${o.valueSats.toLocaleString()} sats!)`
+              : 'OP_RETURN (0 sats)'
+            : `${o.valueSats.toLocaleString()} sats -> ${o.address}`
+        )
         .join(', ');
       const approved = await requestApproval({
         action: 'PUSH_BTC_TX',

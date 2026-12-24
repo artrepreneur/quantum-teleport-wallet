@@ -116,7 +116,7 @@ Every Quantum Teleport wallet deterministically derives a Bech32m-style `pq1...`
 
 | Ecosystem | Emerging Native PQ Path | Quantum Teleport Alignment |
 | :--- | :--- | :--- |
-| **Bitcoin L1** | **BIP-360** (Pay-to-Merkle-Root / `P2MR`, `bc1z`) output type paired with separate hash-based signature proposals such as **SHRINCS** | Live UTXO exposure scanner and Hardened `P2WSH` Shards today. `bc1z` code paths are pre-wired for Testnet/Regtest evaluation behind a **non-bypassable mainnet safety lock (`ERR_BIP360_MAINNET_NOT_ACTIVATED`)** until consensus activates a soft fork. |
+| **Bitcoin L1** | **BIP-360** (Pay-to-Merkle-Root / `P2MR`, `bc1z`) output type paired with separate hash-based signature proposals such as **SHRINCS** | Live UTXO exposure scanner and Hardened `P2WSH` Shards today. `bc1z` code paths are pre-wired for Testnet/Regtest evaluation behind a **hard mainnet safety lock (`ERR_BIP360_MAINNET_NOT_ACTIVATED`)** until consensus activates a soft fork. |
 | **Ethereum & L2s** | Lean Consensus (`leanSig`), recursive STARK aggregation, and `EIP-7702` / `ERC-4337` post-quantum smart accounts | Pure-hash FRI-STARK settlement verifier interface (zero elliptic-curve pairings); planned `EIP-7702` delegate adapter for browser-derived `SLH-DSA-128s` authentication. |
 | **Solana** | Recovery key programs (`SLH-DSA-128s`, `Falcon-512`, `ML-DSA-44`), `Quantumglow` consensus evolution, and Winternitz Vault PDAs | Uses the identical `SLH-DSA-SHA2-128s` key family already derived inside the Chrome wallet; target program binds strict PDA config/owner checks and destination recipient validation prior to mainnet launch. |
 

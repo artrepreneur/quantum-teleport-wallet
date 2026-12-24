@@ -282,7 +282,10 @@ export function verifyWotsCCounter(pkSeedInput, adrsInput, msgInput, counter, op
  * Assess stateless PQ key signature budget well below the 2^40 theoretical limit.
  */
 export function assessPqKeySignatureBudget(signatureCount = 0) {
-  const count = Math.max(0, Number(signatureCount || 0));
+  const count = Number(signatureCount);
+  if (!Number.isFinite(count) || !Number.isInteger(count) || count < 0) {
+    throw new Error(`Invalid signatureCount: expected non-negative integer, got ${signatureCount}`);
+  }
   return {
     mode: SHRINCS_DEFAULT_MODE,
     signatureCount: count,
@@ -379,8 +382,9 @@ export function verifyOfflineP2mrTree({
         const exp = rebuiltTree.leaves[i];
         const got = hostClaimedLeaves[i] || {};
         const gotScript = String(got.scriptHex || '').trim().replace(/^0x/i, '').toLowerCase();
-        const gotVer = Number(got.leafVersion);
-        if (gotScript !== exp.scriptHex.toLowerCase() || (Number.isFinite(gotVer) && gotVer !== exp.leafVersion)) {
+        const hasVer = got.leafVersion !== undefined && got.leafVersion !== null && got.leafVersion !== '';
+        const gotVer = hasVer ? Number(got.leafVersion) : NaN;
+        if (gotScript !== exp.scriptHex.toLowerCase() || !Number.isInteger(gotVer) || gotVer !== exp.leafVersion) {
           errors.push(
             `HOST_LEAF_MISMATCH at leaf[${i}] (${exp.label}): Host leaf does not match offline seed-derived script/version.`
           );
@@ -438,15 +442,23 @@ export function assertHybridKeyIsolation({
   if (hasSubsliceOverlap(pSeed, pPrf, 8)) {
     throw new Error('HYBRID_ISOLATION_VIOLATION: PQ skSeed and skPrf must be independent');
   }
+  const seenClassical = new Set([bytesToHex(cNonce)]);
   for (const prev of previousClassicalNonces || []) {
-    if (bytesEqual(cNonce, toKeyBytes(prev, 'previousClassicalNonce'))) {
-      throw new Error('HYBRID_ISOLATION_VIOLATION: Classical signing nonce reused');
+    const prevBytes = toKeyBytes(prev, 'previousClassicalNonce');
+    const hex = bytesToHex(prevBytes);
+    if (seenClassical.has(hex) || hasSubsliceOverlap(prevBytes, pRand, 8)) {
+      throw new Error('HYBRID_ISOLATION_VIOLATION: Classical signing nonce reused or overlaps PQ randomizer');
     }
+    seenClassical.add(hex);
   }
+  const seenPq = new Set([bytesToHex(pRand)]);
   for (const prev of previousPqRandomizers || []) {
-    if (bytesEqual(pRand, toKeyBytes(prev, 'previousPqRandomizer'))) {
-      throw new Error('HYBRID_ISOLATION_VIOLATION: PQ signing randomizer reused');
+    const prevBytes = toKeyBytes(prev, 'previousPqRandomizer');
+    const hex = bytesToHex(prevBytes);
+    if (seenPq.has(hex) || hasSubsliceOverlap(cNonce, prevBytes, 8)) {
+      throw new Error('HYBRID_ISOLATION_VIOLATION: PQ signing randomizer reused or overlaps classical nonce');
     }
+    seenPq.add(hex);
   }
   return { isolated: true };
 }

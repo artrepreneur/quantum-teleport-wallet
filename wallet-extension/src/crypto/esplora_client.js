@@ -409,7 +409,7 @@ export async function fetchRawTxHexEsplora({
   const { data } = await fetchWithFailover(endpoints, `/tx/${cleanTxid}/hex`, {
     fetchImpl,
     timeoutMs,
-    parseAs: 'text',
+    responseType: 'text',
   });
   const hex = String(data || '').trim().toLowerCase();
   if (!/^[0-9a-f]+$/.test(hex) || hex.length < 20) {

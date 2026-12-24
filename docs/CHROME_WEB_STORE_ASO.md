@@ -37,7 +37,7 @@ FAST, SELF-CUSTODIAL BITCOIN UTILITY:
 
 BUILT FOR THE POST-QUANTUM FUTURE:
 • Deterministic NIST FIPS 205 (SLH-DSA-SHA2-128s) identities (pq1...) derived locally from your recovery phrase for the upcoming pure-hash Quantum Teleport settlement network (Phase 2 R&D).
-• BIP-360 (P2MR / bc1z) pre-wired for testnet evaluation behind a non-bypassable mainnet safety lock until Bitcoin consensus activates a soft fork.
+• BIP-360 (P2MR / bc1z) pre-wired for testnet evaluation behind a hard mainnet safety lock until Bitcoin consensus activates a soft fork.
 
 Security & Transparency:
 - Reproducible builds & SHA-256 checksums: https://github.com/artrepreneur/quantum-teleport-wallet
