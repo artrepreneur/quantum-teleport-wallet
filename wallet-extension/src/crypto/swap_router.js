@@ -1,26 +1,14 @@
 // Pure zero-dependency non-custodial Bitcoin L1 cross-chain swap quote router.
-// Primary rail: NEAR Intents 1Click API (native BTC -> ETH/USDC/SOL/Base, standard SegWit deposit).
-// Fallback rail: THORChain (native BTC OP_RETURN memo settlement).
+// Rail: NEAR Intents 1Click API (native BTC -> ETH/USDC/SOL/Base, standard SegWit deposit).
 // Never fabricates quotes when offline or on testnets; returns explicit unavailable state.
-
-import { utf8ToBytes } from './sha256.js';
 
 export const NEAR_INTENTS_CONFIG = {
   quoteEndpoint: 'https://1click.chaindefuser.com/v0/quote',
   proxyQuoteEndpoint: 'https://teleporter.finance/api/swap/quote',
   originAssetBtc: 'nep141:btc.omft.near',
   appFeeRecipient: 'wetbelt9955.near',
-  appFeeBps: 35,
+  appFeeBps: 50,
 };
-
-export const THORCHAIN_AFFILIATE_CONFIG = {
-  affiliate: '',
-  affiliateBps: 0,
-};
-
-export const THORNODE_ENDPOINTS = [
-  'https://gateway.liquify.com/chain/thorchain_api',
-];
 
 export const SUPPORTED_L1_SWAP_TARGETS = {
   'ETH.ETH': {
@@ -31,7 +19,6 @@ export const SUPPORTED_L1_SWAP_TARGETS = {
     decimals: 8,
     nearDecimals: 18,
     nearAssetId: 'nep141:eth.omft.near',
-    thorAsset: 'ETH.ETH',
     addressKind: 'evm',
   },
   'ETH.USDC-0XA0B86991C6218B36C1D19D4A2E9EB0CE3606EB48': {
@@ -42,7 +29,6 @@ export const SUPPORTED_L1_SWAP_TARGETS = {
     decimals: 8,
     nearDecimals: 6,
     nearAssetId: 'nep141:eth-0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48.omft.near',
-    thorAsset: 'ETH.USDC-0XA0B86991C6218B36C1D19D4A2E9EB0CE3606EB48',
     addressKind: 'evm',
   },
   'SOL.SOL': {
@@ -53,7 +39,6 @@ export const SUPPORTED_L1_SWAP_TARGETS = {
     decimals: 8,
     nearDecimals: 9,
     nearAssetId: 'nep141:sol.omft.near',
-    thorAsset: 'SOL.SOL',
     addressKind: 'solana',
   },
   'SOL.USDC': {
@@ -64,7 +49,6 @@ export const SUPPORTED_L1_SWAP_TARGETS = {
     decimals: 8,
     nearDecimals: 6,
     nearAssetId: 'nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near',
-    thorAsset: null,
     addressKind: 'solana',
   },
   'BASE.ETH': {
@@ -75,7 +59,6 @@ export const SUPPORTED_L1_SWAP_TARGETS = {
     decimals: 8,
     nearDecimals: 18,
     nearAssetId: 'nep141:base.omft.near',
-    thorAsset: 'BASE.ETH',
     addressKind: 'evm',
   },
   'BASE.USDC': {
@@ -86,7 +69,6 @@ export const SUPPORTED_L1_SWAP_TARGETS = {
     decimals: 8,
     nearDecimals: 6,
     nearAssetId: 'nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near',
-    thorAsset: 'BASE.USDC-0X833589FCD6EDB6E08F4C7C32D4F71B54BDA02913',
     addressKind: 'evm',
   },
 };
@@ -231,7 +213,7 @@ export function parseNearIntentsSwapQuote(
   const impliedTotalBps =
     amountInUsd && amountOutUsd && amountInUsd > 0
       ? Math.max(0, Math.round(((amountInUsd - amountOutUsd) / amountInUsd) * 10000))
-      : 25;
+      : NEAR_INTENTS_CONFIG.appFeeBps;
 
   return {
     available: true,
@@ -248,133 +230,31 @@ export function parseNearIntentsSwapQuote(
     refundAddress: cleanRefund || (reqEcho ? String(reqEcho.refundTo || '') : ''),
     routerAddress: null,
     memo: '',
+    correlationId: String(raw.correlationId || ''),
     expectedOutUnits,
     expectedOutDisplay: outFloat.toFixed(6),
     minReceivedUnits,
     minReceivedDisplay: minOutFloat.toFixed(6),
-    amountInUsd: amountInUsd !== null && Number.isFinite(amountInUsd) ? amountInUsd.toFixed(2) : null,
-    amountOutUsd: amountOutUsd !== null && Number.isFinite(amountOutUsd) ? amountOutUsd.toFixed(2) : null,
-    correlationId: raw.correlationId ? String(raw.correlationId) : null,
-    slippageBps: boundedSlippage,
-    slippagePct: (boundedSlippage / 100).toFixed(2) + '%',
+    amountInUsd: Number.isFinite(amountInUsd) ? amountInUsd.toFixed(2) : null,
+    amountOutUsd: Number.isFinite(amountOutUsd) ? amountOutUsd.toFixed(2) : null,
     rateOutPerBtc: rateOutPerBtc.toFixed(6),
+    slippageBps: boundedSlippage,
+    slippagePct: `${(boundedSlippage / 100).toFixed(2)}%`,
+    expiresAtMs,
+    recommendedMinSats: Math.max(10000, minIn),
+    estimatedSeconds,
     fees: {
       asset: target.symbol,
-      outboundFeeUnits: Math.round(Number(withdrawFeeDisplay) * 1e8),
       outboundFeeDisplay: withdrawFeeDisplay,
-      liquidityFeeUnits: 0,
-      affiliateFeeUnits: 0,
+      liquidityFeeDisplay: 'included',
+      affiliateFeeDisplay: NEAR_INTENTS_CONFIG.appFeeRecipient
+        ? `${(NEAR_INTENTS_CONFIG.appFeeBps / 100).toFixed(2)}%`
+        : '0.00%',
       totalBps: impliedTotalBps,
       recommendedGasRateSatVb: 5,
     },
-    estimatedSeconds,
-    expiresAtMs,
-    quotedAtMs: Number(nowMs),
-    warning: null,
     custodyRiskNote:
-      'Non-custodial NEAR Intents 1Click swap sends BTC to a single-use solver deposit address (no OP_RETURN required). Failed or expired swaps refund to your own SegWit address.',
-  };
-}
-
-export function parseThorchainSwapQuote(
-  raw,
-  { amountSats, targetId, destAddress = '', slippageBps = 100, nowMs = Date.now(), endpoint = '' } = {}
-) {
-  if (!raw || typeof raw !== 'object') {
-    throw new Error('Malformed THORChain quote payload');
-  }
-  if (raw.error) {
-    throw new Error(String(raw.error));
-  }
-  const target = resolveL1SwapTarget(targetId);
-  const sats = Math.floor(Number(amountSats || 0));
-  if (!Number.isFinite(sats) || sats <= 546) {
-    throw new Error('Swap input amount must exceed dust threshold');
-  }
-
-  const inboundAddress = String(raw.inbound_address || '').trim();
-  const memo = String(raw.memo || '').trim();
-  if (!inboundAddress || !memo) {
-    throw new Error('Swap quote missing inbound_address or OP_RETURN memo');
-  }
-  const cleanDest = String(destAddress || '').trim();
-  if (cleanDest) {
-    const matchesDest =
-      target.addressKind === 'evm'
-        ? memo.toLowerCase().includes(cleanDest.toLowerCase())
-        : memo.includes(cleanDest);
-    if (!matchesDest) {
-      throw new Error('ERR_SWAP_MEMO_DEST_MISMATCH: Returned THORChain memo does not match destination address');
-    }
-  }
-  const memoBytes = utf8ToBytes(memo);
-  if (memoBytes.length > 80) {
-    throw new Error(`Swap quote memo exceeds 80-byte OP_RETURN limit (${memoBytes.length} bytes)`);
-  }
-
-  const expectedOutUnits = Number(raw.expected_amount_out || 0);
-  if (!Number.isFinite(expectedOutUnits) || expectedOutUnits <= 0) {
-    throw new Error('Swap quote returned non-positive expected_amount_out');
-  }
-
-  const expirySecs = Number(raw.expiry || 0);
-  const expiresAtMs = expirySecs > 1e12 ? expirySecs : expirySecs * 1000;
-  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Number(nowMs)) {
-    throw new Error('ERR_SWAP_QUOTE_EXPIRED');
-  }
-
-  const minIn = Number(raw.recommended_min_amount_in || 0);
-  if (minIn > 0 && sats < minIn) {
-    throw new Error(`Amount ${sats} sats is below router minimum (${minIn} sats)`);
-  }
-
-  const boundedSlippage = Math.max(10, Math.min(5000, Math.floor(Number(slippageBps || 100))));
-  const minReceivedUnits = Math.floor((expectedOutUnits * (10000 - boundedSlippage)) / 10000);
-  const fees = raw.fees || {};
-  const outboundFeeUnits = Number(fees.outbound || 0);
-  const liquidityFeeUnits = Number(fees.liquidity || 0);
-  const affiliateFeeUnits = Number(fees.affiliate || 0);
-  const totalBps = Number(fees.total_bps || 0);
-  const recommendedGasRateSatVb = Math.max(1, Number(raw.recommended_gas_rate || 5));
-  const estimatedSeconds = Number(raw.total_swap_seconds || 600);
-  const rateOutPerBtc = expectedOutUnits / sats;
-
-  return {
-    available: true,
-    provider: 'THORChain',
-    endpoint,
-    requiresOpReturn: true,
-    inAsset: 'BTC',
-    inNetwork: 'Bitcoin Mainnet',
-    amountSats: sats,
-    targetId: target.id,
-    outSymbol: target.symbol,
-    outNetwork: target.network,
-    inboundAddress,
-    routerAddress: raw.router ? String(raw.router) : null,
-    memo,
-    expectedOutUnits,
-    expectedOutDisplay: (expectedOutUnits / 1e8).toFixed(6),
-    minReceivedUnits,
-    minReceivedDisplay: (minReceivedUnits / 1e8).toFixed(6),
-    slippageBps: boundedSlippage,
-    slippagePct: (boundedSlippage / 100).toFixed(2) + '%',
-    rateOutPerBtc: rateOutPerBtc.toFixed(6),
-    fees: {
-      asset: String(fees.asset || target.symbol),
-      outboundFeeUnits,
-      outboundFeeDisplay: (outboundFeeUnits / 1e8).toFixed(6),
-      liquidityFeeUnits,
-      affiliateFeeUnits,
-      totalBps,
-      recommendedGasRateSatVb,
-    },
-    estimatedSeconds,
-    expiresAtMs,
-    quotedAtMs: Number(nowMs),
-    warning: raw.warning ? String(raw.warning) : null,
-    custodyRiskNote:
-      'Multi-leg cross-chain swap routes BTC into a THORChain threshold vault before native settlement on the target chain. Bitcoin L1 mempool confirmation and router settlement remain independent legs.',
+      'Non-custodial cross-chain swap via NEAR Intents 1Click sends a standard SegWit BTC transaction to a single-use solver deposit address before native delivery on the destination chain. Refunds route automatically back to your wallet SegWit address if unfilled.',
   };
 }
 
@@ -386,39 +266,35 @@ async function fetchNearIntentsBtcQuote({
   slippageBps,
   activeFetch,
   nowFn,
-  quoteEndpoint,
+  quoteEndpoint = NEAR_INTENTS_CONFIG.quoteEndpoint,
 }) {
-  const cleanRefund = String(refundAddress || '').trim();
-  if (!isValidMainnetBtcAddress(cleanRefund)) {
-    throw new Error('NEAR Intents quote requires a valid Bitcoin Mainnet SegWit refund address');
-  }
-  const nowMs = Number(nowFn());
-  const deadlineIso = new Date(nowMs + 30 * 60 * 1000).toISOString();
+  const deadlineMs = Number(nowFn()) + 30 * 60 * 1000;
+  const boundedSlippage = Math.max(10, Math.min(5000, Math.floor(Number(slippageBps || 100))));
   const payload = {
     dry: false,
     swapType: 'EXACT_INPUT',
-    slippageTolerance: Math.max(10, Math.min(5000, Math.floor(Number(slippageBps || 100)))),
+    slippageTolerance: boundedSlippage,
     originAsset: NEAR_INTENTS_CONFIG.originAssetBtc,
     depositType: 'ORIGIN_CHAIN',
     destinationAsset: target.nearAssetId,
     amount: String(sats),
-    refundTo: cleanRefund,
+    refundTo: String(refundAddress || '').trim(),
     refundType: 'ORIGIN_CHAIN',
-    recipient: String(destAddress).trim(),
+    recipient: String(destAddress || '').trim(),
     recipientType: 'DESTINATION_CHAIN',
-    deadline: deadlineIso,
+    deadline: new Date(deadlineMs).toISOString(),
   };
-  if (NEAR_INTENTS_CONFIG.appFeeRecipient && Number(NEAR_INTENTS_CONFIG.appFeeBps || 0) > 0) {
+  if (NEAR_INTENTS_CONFIG.appFeeRecipient && NEAR_INTENTS_CONFIG.appFeeBps > 0) {
     payload.appFees = [
       {
         recipient: NEAR_INTENTS_CONFIG.appFeeRecipient,
-        fee: Math.max(0, Math.min(500, Math.floor(Number(NEAR_INTENTS_CONFIG.appFeeBps)))),
+        fee: Math.floor(Number(NEAR_INTENTS_CONFIG.appFeeBps)),
       },
     ];
   }
 
   const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ac ? setTimeout(() => ac.abort(), 8000) : null;
+  const timer = ac ? setTimeout(() => ac.abort(), 9000) : null;
   try {
     const res = await activeFetch(quoteEndpoint, {
       method: 'POST',
@@ -426,111 +302,31 @@ async function fetchNearIntentsBtcQuote({
       body: JSON.stringify(payload),
       signal: ac ? ac.signal : undefined,
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.message || data.error || `HTTP ${res.status} from NEAR Intents`);
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch (_) {
+      json = null;
     }
-    return parseNearIntentsSwapQuote(data, {
+    if (!res.ok) {
+      throw new Error((json && (json.message || json.error)) || `HTTP ${res.status}`);
+    }
+    if (!json || typeof json !== 'object') {
+      throw new Error('Malformed JSON from NEAR Intents');
+    }
+    return parseNearIntentsSwapQuote(json, {
       amountSats: sats,
       targetId: target.id,
       destAddress,
-      refundAddress: cleanRefund,
-      slippageBps,
+      refundAddress,
+      slippageBps: boundedSlippage,
       nowMs: Number(nowFn()),
       endpoint: quoteEndpoint,
     });
-  } catch (err) {
-    if (err && err.name === 'AbortError') {
-      throw new Error('NEAR Intents quote request timed out');
-    }
-    throw err;
   } finally {
     if (timer) clearTimeout(timer);
   }
-}
-
-async function fetchThorchainBtcQuote({
-  target,
-  sats,
-  destAddress,
-  slippageBps,
-  affiliate,
-  affiliateBps,
-  activeFetch,
-  nowFn,
-  endpoints,
-}) {
-  if (!target.thorAsset) {
-    return {
-      available: false,
-      reason: `THORChain does not support ${target.symbol} on ${target.network}.`,
-    };
-  }
-  const paramsObj = {
-    from_asset: 'BTC.BTC',
-    to_asset: target.thorAsset,
-    amount: String(sats),
-    destination: String(destAddress).trim(),
-    tolerance_bps: String(Math.max(10, Math.min(5000, Math.floor(Number(slippageBps || 100))))),
-  };
-  const cleanAffiliate = String(affiliate || '').trim();
-  const boundedAffBps = Math.max(0, Math.min(500, Math.floor(Number(affiliateBps || 0))));
-  if (cleanAffiliate && boundedAffBps > 0) {
-    paramsObj.affiliate = cleanAffiliate;
-    paramsObj.affiliate_bps = String(boundedAffBps);
-  }
-  const qs = new URLSearchParams(paramsObj).toString();
-
-  const verifiedQuotes = [];
-  let lastErr = 'THORChain router unreachable';
-  for (const base of endpoints) {
-    const cleanBase = String(base).replace(/\/+$/, '');
-    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = ac ? setTimeout(() => ac.abort(), 6000) : null;
-    try {
-      const res = await activeFetch(`${cleanBase}/thorchain/quote/swap?${qs}`, {
-        method: 'GET',
-        signal: ac ? ac.signal : undefined,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        lastErr = data.error || `HTTP ${res.status} from ${cleanBase}`;
-        continue;
-      }
-      const parsed = parseThorchainSwapQuote(data, {
-        amountSats: sats,
-        targetId: target.id,
-        destAddress,
-        slippageBps,
-        nowMs: Number(nowFn()),
-        endpoint: cleanBase,
-      });
-      verifiedQuotes.push(parsed);
-      if (verifiedQuotes.length >= 2) break;
-    } catch (err) {
-      lastErr = err && err.name === 'AbortError' ? 'Quote request timed out' : err.message || 'Fetch error';
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
-  if (verifiedQuotes.length >= 2 && verifiedQuotes[0].inboundAddress !== verifiedQuotes[1].inboundAddress) {
-    return {
-      available: false,
-      reason: 'ERR_SWAP_INBOUND_MISMATCH: Thornode endpoints disagreed on inbound vault address; swap aborted for safety.',
-    };
-  }
-  if (verifiedQuotes.length >= 1) {
-    return {
-      ...verifiedQuotes[0],
-      crossVerified: verifiedQuotes.length >= 2,
-      verifiedEndpoints: verifiedQuotes.length,
-    };
-  }
-  return {
-    available: false,
-    reason: `Quote unavailable — ${lastErr}`,
-  };
 }
 
 export async function fetchLiveBtcSwapQuote({
@@ -540,19 +336,15 @@ export async function fetchLiveBtcSwapQuote({
   destAddress,
   refundAddress = '',
   slippageBps = 100,
-  provider = 'auto',
   nearQuoteEndpoint = '',
-  affiliate = THORCHAIN_AFFILIATE_CONFIG.affiliate,
-  affiliateBps = THORCHAIN_AFFILIATE_CONFIG.affiliateBps,
   fetchImpl = null,
   nowFn = () => Date.now(),
-  endpoints = THORNODE_ENDPOINTS,
 } = {}) {
   const netNorm = String(network || '').toLowerCase();
   if (netNorm !== 'mainnet') {
     return {
       available: false,
-      reason: 'Live Bitcoin L1 swap quotes (NEAR Intents / THORChain) require Bitcoin Mainnet; switch to Mainnet or use Quantum Chain Swap on local simnet.',
+      reason: 'Live Bitcoin L1 swap quotes (NEAR Intents) require Bitcoin Mainnet; switch to Mainnet or use Quantum Chain Swap on local simnet.',
     };
   }
 
@@ -578,73 +370,47 @@ export async function fetchLiveBtcSwapQuote({
     };
   }
 
+  if (!isValidMainnetBtcAddress(refundAddress)) {
+    return {
+      available: false,
+      reason: 'NEAR Intents quote requires a valid Bitcoin Mainnet SegWit refund address.',
+    };
+  }
+
   const activeFetch = fetchImpl || globalThis.fetch;
   if (typeof activeFetch !== 'function') {
     return { available: false, reason: 'Quote unavailable — network fetch API missing.' };
   }
 
-  const mode = String(provider || 'auto').toLowerCase();
-  let nearErr = null;
+  const nearCandidates = nearQuoteEndpoint
+    ? [nearQuoteEndpoint]
+    : [NEAR_INTENTS_CONFIG.proxyQuoteEndpoint, NEAR_INTENTS_CONFIG.quoteEndpoint].filter(
+        (u, i, arr) => u && arr.indexOf(u) === i
+      );
 
-  // Primary rail: NEAR Intents 1Click API (server proxy first for Partner JWT + appFees, then direct fallback)
-  if ((mode === 'auto' || mode === 'near-intents') && target.nearAssetId) {
-    if (isValidMainnetBtcAddress(refundAddress)) {
-      const nearCandidates = nearQuoteEndpoint
-        ? [nearQuoteEndpoint]
-        : [NEAR_INTENTS_CONFIG.proxyQuoteEndpoint, NEAR_INTENTS_CONFIG.quoteEndpoint].filter(
-            (u, i, arr) => u && arr.indexOf(u) === i
-          );
-      for (const ep of nearCandidates) {
-        try {
-          return await fetchNearIntentsBtcQuote({
-            target,
-            sats,
-            destAddress,
-            refundAddress,
-            slippageBps,
-            activeFetch,
-            nowFn,
-            quoteEndpoint: ep,
-          });
-        } catch (err) {
-          nearErr = err && err.message ? err.message : 'NEAR Intents unreachable';
-          if (/ERR_SWAP_(RECIPIENT|REFUND|INVALID_DEPOSIT)_MISMATCH|ERR_SWAP_INVALID_DEPOSIT_ADDRESS/.test(nearErr)) {
-            return { available: false, reason: nearErr };
-          }
-        }
+  let lastErr = 'NEAR Intents unreachable';
+  for (const ep of nearCandidates) {
+    try {
+      return await fetchNearIntentsBtcQuote({
+        target,
+        sats,
+        destAddress,
+        refundAddress,
+        slippageBps,
+        activeFetch,
+        nowFn,
+        quoteEndpoint: ep,
+      });
+    } catch (err) {
+      lastErr = err && err.message ? err.message : 'NEAR Intents unreachable';
+      if (/ERR_SWAP_(RECIPIENT|REFUND|INVALID_DEPOSIT)_MISMATCH|ERR_SWAP_INVALID_DEPOSIT_ADDRESS/.test(lastErr)) {
+        return { available: false, reason: lastErr };
       }
-      if (mode === 'near-intents') {
-        return { available: false, reason: `Quote unavailable — ${nearErr}` };
-      }
-    } else if (mode === 'near-intents') {
-      return {
-        available: false,
-        reason: 'NEAR Intents quote requires a valid Bitcoin Mainnet SegWit refund address.',
-      };
     }
   }
 
-  // Fallback or explicit rail: THORChain
-  const thorRes = await fetchThorchainBtcQuote({
-    target,
-    sats,
-    destAddress,
-    slippageBps,
-    affiliate,
-    affiliateBps,
-    activeFetch,
-    nowFn,
-    endpoints,
-  });
-  if (thorRes.available) {
-    return thorRes;
-  }
-
-  const combinedReason = nearErr
-    ? `Quote unavailable — NEAR Intents: ${nearErr}; THORChain fallback: ${thorRes.reason.replace(/^Quote unavailable — /, '')}`
-    : thorRes.reason;
   return {
     available: false,
-    reason: combinedReason,
+    reason: `Quote unavailable — ${lastErr}`,
   };
 }

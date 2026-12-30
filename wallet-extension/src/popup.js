@@ -238,7 +238,9 @@ function updateBtcSendUsdAndSummary() {
   const btcUsd = getSpotBtcUsd(cachedSnapshot);
   const availSats = Number(cachedSnapshot?.btcBalance?.spendableSegwitSats || 0);
   const feeRate = Number(document.getElementById('btc-fee-rate')?.value || 5);
-  const estFeeSats = Math.ceil(153 * feeRate);
+  const splitSel = Number(document.getElementById('airgap-change-splits')?.value || 3);
+  const estOutputs = 1 + Math.max(1, Math.min(5, splitSel));
+  const estFeeSats = Math.ceil((11 + 72 + estOutputs * 43) * feeRate);
   const estFeeUsd = btcUsd !== null ? `$${((estFeeSats / 1e8) * btcUsd).toFixed(2)} USD` : 'Fiat price unavailable';
   const sendUsdText = btcUsd !== null ? `\u2248 $${((sats / 1e8) * btcUsd).toFixed(2)} USD` : 'USD spot: \u2014';
 
@@ -248,7 +250,10 @@ function updateBtcSendUsdAndSummary() {
   if (usdEl) usdEl.textContent = sendUsdText;
   if (noteEl) noteEl.textContent = `Available: ${formatUnits(availSats, 8)} BTC`;
   if (sumEl) {
-    sumEl.textContent = `Estimated network fee ~${formatUnits(estFeeSats, 8)} BTC (${estFeeUsd}). Funds remain self-custodial.`;
+    const shardNote = splitSel > 1
+      ? ` Change auto-splits across up to ${splitSel} fresh shards (\u2265100k sats/ea).`
+      : ' Change routes to 1 fresh address.';
+    sumEl.textContent = `Est. fee ~${formatUnits(estFeeSats, 8)} BTC (${estFeeUsd}).${shardNote}`;
   }
 }
 
@@ -2410,6 +2415,8 @@ function wireEvents() {
   document.getElementById('btc-send-to').addEventListener('input', updateBtcSendPolicyBadge);
   document.getElementById('btc-send-amt').addEventListener('input', updateBtcSendUsdAndSummary);
   document.getElementById('btc-fee-rate').addEventListener('input', updateBtcSendUsdAndSummary);
+  const splitSelEl = document.getElementById('airgap-change-splits');
+  if (splitSelEl) splitSelEl.addEventListener('change', updateBtcSendUsdAndSummary);
 
   for (const pbtn of document.querySelectorAll('.fee-preset-btn')) {
     pbtn.addEventListener('click', () => {
@@ -2449,6 +2456,7 @@ function wireEvents() {
         amountSats,
         feeRateSatVb: Number(document.getElementById('btc-fee-rate').value),
         selectedUtxoIds: selectedCoinControlIds(),
+        changeSplitCount: Number(document.getElementById('airgap-change-splits')?.value || 3),
       });
       outBox.classList.remove('hidden');
       outBox.textContent =
@@ -2474,9 +2482,9 @@ function wireEvents() {
       const toAddress = document.getElementById('btc-send-to').value.trim();
       const feeRateSatVb = Number(document.getElementById('btc-fee-rate').value);
       const selectedUtxoIds = selectedCoinControlIds();
+      const changeSplitCount = Number(document.getElementById('airgap-change-splits')?.value || 3);
 
       if (cachedAccount?.watchOnly) {
-        const changeSplitCount = Number(document.getElementById('airgap-change-splits')?.value || 1);
         const built = await bgCall('LSS_UI_BUILD_UNSIGNED_PSBT', {
           toAddress,
           amountSats,
@@ -2518,12 +2526,16 @@ function wireEvents() {
         amountSats,
         feeRateSatVb,
         selectedUtxoIds,
+        changeSplitCount,
       });
       lastBroadcastTxid = res.txid;
       confirmCard.classList.remove('hidden');
       document.getElementById('btc-confirm-badge').textContent = res.backend || 'Confirmed';
+      const hotSplitNote = res.usedChangeCount > 1
+        ? ` \u2022 Change sharded across ${res.usedChangeCount} fresh addresses`
+        : '';
       document.getElementById('btc-confirm-summary').textContent =
-        `${formatUnits(amountSats, 8)} BTC \u2192 ${shortAddr(toAddress, 10, 6)} (Fee: ${res.feeSats || '-'} sats)`;
+        `${formatUnits(amountSats, 8)} BTC \u2192 ${shortAddr(toAddress, 10, 6)} (Fee: ${res.feeSats || '-'} sats${hotSplitNote})`;
       document.getElementById('btc-confirm-txid').textContent = shortAddr(res.txid, 14, 10);
       const expEl = document.getElementById('btc-confirm-explorer-link');
       if (expEl) {

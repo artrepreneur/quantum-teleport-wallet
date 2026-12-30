@@ -1023,7 +1023,7 @@ function main() {
     JSON.stringify(
       {
         filename: 'quantum-teleport-airgap-signer.html',
-        version: '0.2.11-airgap',
+        version: '0.2.12-airgap',
         sizeBytes: buf.length,
         sha256: sha,
         builtAt: new Date().toISOString(),

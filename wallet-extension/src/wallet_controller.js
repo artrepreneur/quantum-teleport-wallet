@@ -857,6 +857,11 @@ export function createWalletController({
       .filter((k) => k.change === 1 && Number(k.index || 0) >= Number(wallet.changeIndex || 0))
       .sort((a, b) => Number(a.index || 0) - Number(b.index || 0));
     const changeSplitCount = Math.max(1, Math.min(5, Math.floor(Number(params.changeSplitCount || 1))));
+    // Cold Vault routes split change to 256-bit P2WSH shards; Hot Wallet keeps split change spendable
+    // (fresh P2WPKH shards when Bunker Spend Lock is active, or fresh P2WSH shards when unlocked).
+    const useP2wshSplitChange = wallet.watchOnly
+      ? wallet.preferBunkerChange !== false
+      : settings.bunkerSpendLocked === false;
     if (params.unsignedOnly === true || wallet.watchOnly) {
       const baseOpts = {
         utxos: candidateUtxos,
@@ -867,7 +872,7 @@ export function createWalletController({
         changeKey,
         changeKeys,
         changeSplitCount,
-        preferBunkerChange: wallet.preferBunkerChange !== false,
+        preferBunkerChange: useP2wshSplitChange,
         keys: wallet.btcHdKeys,
         selectedUtxoIds: Array.isArray(params.selectedUtxoIds) ? params.selectedUtxoIds : null,
         network: settings.network,
@@ -922,7 +927,7 @@ export function createWalletController({
       changeKey,
       changeKeys,
       changeSplitCount,
-      preferBunkerChange: wallet.preferBunkerChange !== false,
+      preferBunkerChange: useP2wshSplitChange,
       keys: wallet.btcHdKeys,
       selectedUtxoIds: Array.isArray(params.selectedUtxoIds) ? params.selectedUtxoIds : null,
       network: settings.network,
@@ -1701,6 +1706,9 @@ export function createWalletController({
           psbtHex: built.signedPsbtHex,
           vbytes: built.vbytes || res.vbytes,
           feeSats: built.feeSats ?? res.feeSats,
+          usedChangeCount: built.usedChangeCount || 0,
+          changeSats: built.changeSats || 0,
+          changeAddresses: built.changeAddresses || [],
         };
       }
 
@@ -1748,7 +1756,7 @@ export function createWalletController({
           selectedUtxoIds: msg.selectedUtxoIds,
           opReturnMemo: requiresMemo ? memo : '',
         });
-        const swapProvider = quote.provider || (requiresMemo ? 'THORChain' : 'NEAR Intents');
+        const swapProvider = quote.provider || 'NEAR Intents';
         const res = await broadcastAndRecordBtcTx(wallet, settings, base, built, {
           amountSats,
           swapMeta: {

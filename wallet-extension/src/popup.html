@@ -729,6 +729,17 @@
                   </div>
                 </div>
 
+                <label class="field-label">Change Protection (Spend Sharding)
+                  <select id="airgap-change-splits">
+                    <option value="3" selected>Auto-Shard: up to 3 shards (Recommended)</option>
+                    <option value="2">2 shards (&ge;100,000 sats/ea)</option>
+                    <option value="4">4 shards (&ge;100,000 sats/ea)</option>
+                    <option value="5">5 shards (&ge;100,000 sats/ea)</option>
+                    <option value="1">1 address (Standard)</option>
+                  </select>
+                  <span class="muted" style="font-size:11px; margin-top:2px;">Splits leftover change across fresh addresses so future spends never expose your whole balance (auto-uses 1 address under 200k sats).</span>
+                </label>
+
                 <div class="callout-mini" id="btc-send-summary">
                   Estimated fee ~0.00000800 BTC ($0.76 USD). Funds remain self-custodial.
                 </div>
@@ -741,16 +752,6 @@
                   <span>Air-Gapped BIP-174 PSBT Flow</span>
                   <span class="pill pill-info">0 Keys in Browser</span>
                 </div>
-
-                <label class="field-label" style="margin-bottom:8px;">Split Change Across Fresh P2WSH Shards
-                  <select id="airgap-change-splits">
-                    <option value="1">1 address (Standard)</option>
-                    <option value="2">2 shards (&ge;100,000 sats/ea)</option>
-                    <option value="3">3 shards (&ge;100,000 sats/ea)</option>
-                    <option value="4">4 shards (&ge;100,000 sats/ea)</option>
-                    <option value="5">5 shards (&ge;100,000 sats/ea)</option>
-                  </select>
-                </label>
 
                 <div id="airgap-unsigned-box" class="hidden" style="margin-bottom:10px; padding-bottom:10px; border-bottom:1px solid var(--q-border);">
                   <div class="eyebrow" style="margin-bottom:4px;">Step 1 &bull; Export Unsigned PSBT to Offline Signer</div>
@@ -860,7 +861,7 @@
             </div>
 
             <div class="callout-warn hidden" id="bridge-pq-offline-note" style="margin-bottom:10px;">
-              Quantum Chain wrap/unwrap is in pre-launch R&amp;D (Phase 2). Bitcoin L1 Receive, Send, Hardened Cold Vault (offline PSBT), Exposure Audit, and Native BTC L1 Swaps (NEAR Intents / THORChain) are live today.
+              Quantum Chain wrap/unwrap is in pre-launch R&amp;D (Phase 2). Bitcoin L1 Receive, Sharded Send, Hardened Cold Vault (offline PSBT), Exposure Audit, and Native BTC L1 Swaps (NEAR Intents) are live today.
             </div>
 
             <!-- WRAP -->
@@ -905,7 +906,7 @@
             <div id="bridge-panel-swap" class="hidden">
               <div class="tab-mini" id="swap-rail-tabs" style="margin-bottom:8px;">
                 <button type="button" class="tab-mini-btn active" data-swap-rail="pq">Quantum Chain Swap (0.15%)</button>
-                <button type="button" class="tab-mini-btn" data-swap-rail="l1">Native BTC L1 Swap (NEAR / THOR)</button>
+                <button type="button" class="tab-mini-btn" data-swap-rail="l1">Native BTC L1 Swap (NEAR Intents)</button>
               </div>
 
               <div id="swap-subpanel-pq">
@@ -949,11 +950,11 @@
                 </form>
               </div>
 
-              <!-- NATIVE BITCOIN L1 NON-CUSTODIAL SWAP (THORCHAIN) -->
+              <!-- NATIVE BITCOIN L1 NON-CUSTODIAL SWAP (NEAR INTENTS) -->
               <div id="swap-subpanel-l1" class="hidden">
                 <div class="row-between" style="margin-bottom:8px;">
                   <span class="muted">Non-custodial BTC L1 &rarr; Native Asset</span>
-                  <span class="pill pill-net">NEAR / THOR Router</span>
+                  <span class="pill pill-net">NEAR Intents 1Click</span>
                 </div>
                 <form id="l1-swap-form" class="stack-form">
                   <div class="callout-mini" style="margin:0;">

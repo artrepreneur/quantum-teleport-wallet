@@ -9,10 +9,10 @@
 **Privacy Policy:** https://teleporter.finance/site/privacy.html  
 **Support:** support@teleporter.finance · **Security Disclosure:** security@teleporter.finance
 
-Bitcoin-first, self-custodial Chrome MV3 Side Panel wallet supporting **BIP-84 Native SegWit (`bc1q` / `tb1q`)**, a built-in **Offline Cold Vault with Hardened 256-bit `P2WSH` Shards** (zero `zpub` chain code in Chrome, dust-safe multi-output change splitting ≥ 100,000 sats, single-file zero-network offline HTML BIP-174 signer), live on-chain **Quantum UTXO Exposure Audits**, optional **WebAuthn PRF Passkey biometric unlock (`v0.2.7`)**, optional native BTC L1 swaps (NEAR Intents 1Click + THORChain fallback) & Coinbase Onramp, optional **Bitcoin & Lightning AI Credits (`/ai/`)**, and deterministic **NIST FIPS 205 (`SLH-DSA-SHA2-128s`)** post-quantum identities (`pq1...`).
+Bitcoin-first, self-custodial Chrome MV3 Side Panel wallet supporting **BIP-84 Native SegWit (`bc1q` / `tb1q`)**, **Auto-Shard Spend Change Protection** (automatically splits leftover change across fresh addresses on every spend), a built-in **Offline Cold Vault with Hardened 256-bit `P2WSH` Shards** (zero `zpub` chain code in Chrome, single-file zero-network offline HTML BIP-174 signer), live on-chain **Quantum UTXO Exposure Audits**, optional **WebAuthn PRF Passkey biometric unlock**, optional native BTC L1 swaps (NEAR Intents 1Click) & Coinbase Onramp, optional **Bitcoin & Lightning AI Credits (`/ai/`)**, and deterministic **NIST FIPS 205 (`SLH-DSA-SHA2-128s`)** post-quantum identities (`pq1...`).
 
-* **Live on Chrome Web Store:** `v0.2.9` (`v0.2.10` in review; **`v0.2.11`** security release packaged & ready)
-* **Latest Reviewed Source (`v0.2.11`):** 24-word (256-bit) default BIP-39 seeds (12-word import preserved), BIP-361 Legacy Send Guardrail in Settings, full `PSBT_IN_NON_WITNESS_UTXO` previous-tx verification against hidden-fee spoofing, hardened mainnet witness/network policy (`tb1z`/`bcrt1z`/v3–v16 blocked), monotonic session-generation Lock/Reset race guards, full 20-address Bunker `P2WSH` restore gap, decoded `pushTx` output policy, minimal dApp account view, and UTC-deterministic reproducible `.zip` builds.
+* **Live on Chrome Web Store:** `v0.2.11` (**`v0.2.12`** packaged & ready)
+* **Latest Reviewed Source (`v0.2.12`):** Auto-Shard Change Protection visible & enabled by default on every Send (Hot Wallet + Cold Vault), streamlined NEAR Intents-only BTC L1 swaps (THORChain removed), 24-word (256-bit) default BIP-39 seeds, BIP-361 Legacy Send Guardrail, full `PSBT_IN_NON_WITNESS_UTXO` previous-tx verification, hardened mainnet witness/network policy, monotonic Lock/Reset session guards, and UTC-deterministic reproducible `.zip` builds.
 
 ---
 
@@ -29,7 +29,7 @@ Bitcoin-first, self-custodial Chrome MV3 Side Panel wallet supporting **BIP-84 N
 
 ## Reproducible Release & Bundle Verification
 
-Build and verify the **`v0.2.11`** UTC-deterministic bundle and the offline signer locally with Node.js (`>= 18`) and `zip`, or install the published release directly from the Chrome Web Store:
+Build and verify the **`v0.2.12`** UTC-deterministic bundle and the offline signer locally with Node.js (`>= 18`) and `zip`, or install the published release directly from the Chrome Web Store:
 
 ```bash
 # Chrome MV3 production extension bundle
@@ -46,7 +46,7 @@ Compare every digest against [`SHA256SUMS.txt`](./SHA256SUMS.txt) and the publis
 
 1. Run `node scripts/package-extension.mjs --production --out dist`.
 2. Open `chrome://extensions` in Chrome or Brave and toggle **Developer mode** on.
-3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.11-production/`.
+3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.12-production/`.
 
 ## Long-Term Vision (Phase 2 — Pre-Launch R&D)
 

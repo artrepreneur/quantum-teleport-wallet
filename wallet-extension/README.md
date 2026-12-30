@@ -23,10 +23,10 @@ Self-custodial Manifest V3 Bitcoin-first browser wallet built around **zero-infr
   - Sign unsigned `.psbt` files on any offline laptop using the verifiable single-file zero-network HTML signer at https://teleporter.finance/vault/ (matched against its published SHA-256 checksum).
 - **Quantum UTXO Exposure Audit (`/audit/`):** Queries public Esplora history (`spent_txo_count`, script type) to flag Taproot (`P2TR`), Legacy (`P2PKH`), and reused SegWit outputs, with 1-click sweep to fresh `P2WSH` or Native SegWit addresses.
 - **Local AES-256-GCM Vault & Passkey Unlock (`v0.2.7`):** Encrypted inside `chrome.storage.local` via PBKDF2-SHA256 (`600,000` iterations, 10+ char password), `chrome.alarms` auto-lock, and optional WebAuthn PRF biometric Passkey unlock.
-- **Optional Native BTC L1 Swaps & Onramp:** Built-in BTC L1 swap quotes (NEAR Intents 1Click primary, THORChain fallback) and pre-filled Coinbase Onramp URLs with zero bridge lockup.
+- **Optional Native BTC L1 Swaps & Onramp:** Built-in BTC L1 swap quotes (NEAR Intents 1Click) and pre-filled Coinbase Onramp URLs with zero bridge lockup.
 - **Optional Bitcoin & Lightning AI Credits (`/ai/`):** Get an instant anonymous PPQ.ai API key, fund balances strictly with Bitcoin L1 or Bitcoin Lightning, monitor balances, and chat across 380+ models with keys encrypted locally.
 
-> **Version Status:** `v0.2.9` is live on the Chrome Web Store (`v0.2.10` in review); **`v0.2.11`** is the latest reviewed release (24-word 256-bit default seeds, BIP-361 Legacy Send Guardrail, full `PSBT_IN_NON_WITNESS_UTXO` previous-tx verification against hidden-fee spoofing, hardened mainnet witness/network policy, monotonic Lock/Reset race guards, full 20-address Bunker `P2WSH` restore gap, and UTC-deterministic builds).
+> **Version Status:** `v0.2.11` is live on the Chrome Web Store; **`v0.2.12`** is the latest reviewed release (Auto-Shard Change Protection visible & enabled by default on all sends for both Hot Wallet and Cold Vault, streamlined NEAR Intents-only BTC L1 swaps with THORChain removed, 24-word 256-bit default seeds, BIP-361 Legacy Send Guardrail, full `PSBT_IN_NON_WITNESS_UTXO` previous-tx verification, and UTC-deterministic builds).
 
 ---
 
@@ -57,5 +57,5 @@ node scripts/build-airgap-signer.mjs
 
 1. Run `node scripts/package-extension.mjs --production --out dist`.
 2. Open `chrome://extensions` (or `brave://extensions`) and toggle **Developer mode** ON.
-3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.11-production/` (or `wallet-extension/` directly for development).
+3. Click **Load unpacked** and select `dist/quantum-teleport-wallet-v0.2.12-production/` (or `wallet-extension/` directly for development).
 4. Pin **Quantum Teleport Wallet** to the toolbar to open the Side Panel.
